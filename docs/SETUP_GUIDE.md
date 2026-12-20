@@ -1,6 +1,6 @@
 # 단계별 설치 및 설정 가이드 (Setup Guide — v2)
 
-이 문서는 `agy-research-bridge` v2를 **Windows(PowerShell)** 및 **macOS/Linux(Bash)** 환경에서 설정하는 전체 절차를 안내합니다.
+이 문서는 `agy-deep-research-web` v2를 **Windows(PowerShell)** 및 **macOS/Linux(Bash)** 환경에서 설정하는 전체 절차를 안내합니다.
 
 > [!WARNING]
 > 사용 전 [README의 위험성 안내 및 이용 조건](../README.md#이용-조건-및-약관-안내-2026-12-05-기준)을 반드시 확인하고 본인 판단하에 진행하세요.
@@ -23,7 +23,7 @@ SMTP 발송 및 IMAP 임시보관함 조회를 위해 일반 계정 비밀번호
 
 1. 사용할 Google 계정에 **2단계 인증(2-Step Verification)**이 켜져 있는지 확인합니다.
 2. [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords)로 이동합니다.
-3. 앱 이름에 `research-bridge` 등을 입력하고 **만들기**를 클릭합니다.
+3. 앱 이름에 `agy-deep-research-web` 등을 입력하고 **만들기**를 클릭합니다.
 4. 생성된 **16자리 앱 비밀번호**(`xxxx xxxx xxxx xxxx`)를 안전한 곳에 잠시 메모합니다.
 
 ---

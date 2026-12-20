@@ -1,8 +1,8 @@
 # 아키텍처 및 설계 원리 (Architecture & Calibration Notes — v2)
 
-이 문서는 `agy-research-bridge` v2가 단순 프롬프트 래퍼와 다른 핵심 설계 결정과 실증 근거를 정리합니다.
+이 문서는 `agy-deep-research-web` v2가 단순 프롬프트 래퍼와 다른 핵심 설계 결정과 실증 근거를 정리합니다.
 
-![AGY Research Bridge Architecture (KR)](architecture-diagram-ko.jpg)
+![AGY Deep Research Web Architecture (KR)](architecture-diagram-ko.jpg)
 
 > 🌐 English version: [architecture-diagram.jpg](architecture-diagram.jpg)
 

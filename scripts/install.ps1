@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Installs agy-research-bridge (web_research.py, .env template, and AGY/Claude Code skills).
+    Installs agy-deep-research-web (web_research.py, .env template, and AGY/Claude Code skills).
 .PARAMETER Target
     Which agent skill(s) to install: all (default), antigravity, or claude.
 .EXAMPLE

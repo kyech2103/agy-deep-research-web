@@ -1,4 +1,4 @@
-# AGY Research Bridge for Gemini v2 (`deep-research-web`)
+# AGY Deep Research Web (`agy-deep-research-web` v2.2)
 
 **무엇을 하나요?**
 1. Claude Code·Antigravity에서 코딩·개발 관련 조사가 필요할 때, 질문을 내 Gmail로 보내 Gemini(Gmail 모니터 예약 작업)가 웹을 조사하게 합니다.
@@ -127,7 +127,7 @@ flowchart TD
 ## 폴더 구조
 
 ```text
-agy-research-bridge/
+agy-deep-research-web/
 ├── README.md
 ├── LICENSE
 ├── .gitignore
