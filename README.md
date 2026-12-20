@@ -66,44 +66,43 @@ v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩�
 ## 아키텍처 흐름 (`v2.2`)
 
 ```mermaid
-flowchart LR
+%%{init: {'flowchart': {'wrappingWidth': 340, 'nodeSpacing': 24, 'rankSpacing': 30, 'padding': 8}}}%%
+flowchart TD
     classDef local fill:#e8f0fe,stroke:#1a73e8,color:#174ea6,stroke-width:1.4px
     classDef gmail fill:#fff4e6,stroke:#e8590c,color:#5c2b00,stroke-width:1.4px
     classDef gemini fill:#e6fcf5,stroke:#0ca678,color:#0b5d47,stroke-width:1.4px
     classDef gate fill:#fff0f6,stroke:#c2255c,color:#862e9c,stroke-width:1.4px
 
-    subgraph LOCAL["1. 로컬 환경 (AGY / Claude Code)"]
-        direction TB
-        A["AGY · Claude Code<br/>/deep-research-web<br/>domain: tech / general<br/>mode: research / reason<br/>depth: standard / deep / ultra"]:::local
-        B["web_research.py<br/>3분 쿨다운 · 동시 발송 락<br/>Busy 가드 (ultra 14m / deep 7m)<br/>SMTP 발송 · IMAP 회수 (AI 0)"]:::local
-        F["로컬 자동 점검 · 회수<br/>한글 경로 URL quote() 인코딩<br/>6스레드 HTTP 404 · CANARY<br/>전문 저장 · 압축 요약 반환"]:::local
+    subgraph S1["1단계 · 요청 발송 (Pass 1)"]
+        direction LR
+        A["AGY · Claude Code<br/>/deep-research-web<br/>domain: tech / general<br/>mode · depth 지정"]:::local
+        B["web_research.py send<br/>3분 쿨다운 · 파일 락<br/>Busy 가드 (14m / 7m)"]:::local
+        IN1["Gmail 받은편지함<br/>+research 트리거<br/>[AGY-RESEARCH]"]:::gmail
+        P1["Gemini Pass 1 (4 Neon)<br/>tech: 공식스펙 + 이슈<br/>general: 1차출처 + 후기<br/>원문 인용 · 4분/24회"]:::gemini
+        A -->|"1. 요청"| B -->|"2. SMTP"| IN1 -->|"3. 실행"| P1
     end
 
-    subgraph GMAIL["2. Gmail 전송 (API 없음)"]
-        direction TB
-        IN1["받은편지함 · Pass 1<br/>+research 트리거<br/>[AGY-RESEARCH]"]:::gmail
-        IN2["받은편지함 · Pass 2<br/>선택: GMAIL_TRIGGER_TO_P2<br/>공유 시 90s 대기 · 1회 재시도"]:::gmail
-        DR["임시보관함 (발송 금지)<br/>[AGY-REPORT]<br/>Pass 1 / Pass 2 초안"]:::gmail
+    subgraph S2["2단계 · 임시보관함 회수 & 로컬 자동 점검 (AI 0)"]
+        direction LR
+        DR1["Gmail 임시보관함<br/>발송 금지 · 초안 전용<br/>[AGY-REPORT]"]:::gmail
+        CHK["web_research.py 자동 점검<br/>한글 URL quote() 인코딩<br/>6스레드 404 · CANARY 체크"]:::local
+        DEPTH{"depth == ultra?"}:::gate
+        DR1 -->|"5. IMAP 회수"| CHK --> DEPTH
     end
 
-    subgraph WEB["3. Gemini 웹 (4 Neon)"]
-        direction TB
-        P1["Pass 1 · 1차 조사 (20~24회)<br/>tech: 공식스펙 + GitHub 이슈<br/>general: 1차출처 + 실사용 후기<br/>원문 5단어+ 인용 · 4분 상한"]:::gemini
-        DEPTH{"depth ==<br/>ultra?"}:::gate
-        P2["Pass 2 · 2차 검증 (14~18회)<br/>Discard-All 새 맥락<br/>404 대체 · 반박 · 패치<br/>플랜 B · 3티어 Triage QA"]:::gemini
+    subgraph S3["3단계 · 2차 클린 검증 (ultra 전용)"]
+        direction LR
+        IN2["Pass 2 트리거<br/>전용: GMAIL_TRIGGER_TO_P2<br/>공유: 90s 대기 · 1회 재시도"]:::gmail
+        P2["Gemini Pass 2 (4 Neon)<br/>Discard-All 새 맥락<br/>404 대체 · 반박 · 플랜 B<br/>3티어 Triage QA"]:::gemini
+        IN2 -->|"7. 실행"| P2
     end
 
-    A -->|"1. 요청 전달"| B
-    B -->|"2. SMTP 발송"| IN1
-    IN1 -->|"3. 자동 실행"| P1
-    P1 -->|"4. 초안 저장"| DR
-    DR -->|"5. IMAP 회수"| F
-    F --> DEPTH
-    DEPTH -->|"아니오 (standard/deep)"| A
-    DEPTH -->|"예 (ultra: 404·카나리 첨부)"| IN2
-    IN2 -->|"6. 전용/공유 트리거"| P2
-    P2 -->|"7. 최종 초안 저장"| DR
-    F -.->|"8. 요약 반환 (실패 시 Pass 1 폴백)"| A
+    OUT["최종 회수 · 요약 반환<br/>전문 로컬 저장 (.md) · 압축 요약만 전달<br/>Pass 2 실패 시 Pass 1 본으로 폴백"]:::local
+
+    P1 -->|"4. 초안 저장"| DR1
+    DEPTH -->|"아니오 (standard / deep)"| OUT
+    DEPTH -->|"예 (6. 404·카나리 첨부)"| IN2
+    P2 -->|"8. 최종 초안 → IMAP"| OUT
 ```
 
 > 참고: `docs/architecture-diagram-ko.jpg`·`docs/architecture-diagram.jpg`는 v1(단일 패스·`tech` 전용) 시점의 구버전 참고 이미지이며, 최신 v2.2 흐름은 위 Mermaid 다이어그램을 기준으로 합니다.
