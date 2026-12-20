@@ -17,7 +17,8 @@ description: 코딩·컴퓨터·개발·인프라·OS/툴 작업 전용 심층 �
 - 단순 문법, 로컬 코드 해석
 - 공식 원문 1~2줄(특정 함수 시그니처·옵션 1개)만 바로 확인하면 끝나는 질문
 
-## 2. 깊이(`--depth`) 및 모드(`--mode`) 선택 기준
+## 2. 도메인(`--domain`)·깊이(`--depth`)·모드(`--mode`) 선택 기준
+0. **도메인 선택 (`--domain`, 기본 `tech`)**: 코딩·컴퓨터·개발·인프라·OS/툴이면 `tech`, 아니면(레퍼런스·시장·일상·비즈니스 조사) `general`.
 1. **깊이 선택 (`--depth`)**:
    - **`--depth ultra` (권장 · 5시간 2회 조건 풀파워 · 원스톱 2-Pass, ~8~12분)**: Pass 1(20~24회 뼈+살 탐색·Verbatim-Quote 원장) → 로컬 Python 자동 **HTTP 404 링크 검수 + Flash-Lite 카나리 체크** → Pass 2(`Discard-All` 클린 컨텍스트 14~18회 스니펫/CLI 플래그/버전 적대 반증 + 404 대체 + 3티어 Triage QA + 완결 최종본).
    - **`--depth deep` (고밀도 1-Pass, ~4~6분)**: 18~24회(4분 Soft-Deadline) + 5단어+ `QUOTE` 원장 + Zero-Shared-SPOF 플랜 B + 5분 `Cheapest Kill-Test` + 로컬 HTTP 404·카나리 검수.
@@ -41,11 +42,11 @@ Q
 S="$HOME/.agy_research/web_research.py"
 PY=$(command -v python3 || command -v python)
 # 고밀도 1-Pass (--depth deep --wait 540) 또는 원스톱 2-Pass (--depth ultra --wait 540, 필요 시 PASS2_RESUME_HINT로 추가 회수)
-"$PY" "$S" send --title "<짧은제목>" --body-file _handoff/question.md --mode <research|reason> --depth <ultra|deep> --wait 540 --approved
+"$PY" "$S" send --title "<짧은제목>" --body-file _handoff/question.md --domain <tech|general> --mode <research|reason> --depth <ultra|deep> --wait 540 --approved
 ```
 
 3. 같은 메시지에서 사용자에게 1줄로 발송 주제와 모드·깊이만 알리고, 위임 주제와 무관한 할 일이 없으면 **턴을 끝낸다.**
-   - `[BLOCKED]` 출력 시 재발송 금지(동일 주제면 `LAST_REQUEST_ID`로 `fetch` 회수).
+   - `[BLOCKED]` 또는 `[BUSY]` 출력 시 재발송 금지(동일 주제면 `LAST_REQUEST_ID`로 `fetch` 회수).
    - `STATUS: PASS2_PENDING_FALLBACK_TO_PASS1`이 출력되면 Pass 1 결과로 즉시 진행하거나, 출력된 `PASS2_RESUME_HINT` 명령으로 Pass 2 최종본을 1회 추가 회수한다.
 
 ## 3-1. 위임 후 금지 사항
@@ -54,4 +55,4 @@ PY=$(command -v python3 || command -v python)
 ## 4. 결과 회수 및 정확도·컨텍스트 보호 규칙
 - 완료 시 자동으로 **로컬 HTTP 404 기계 검수(`URL_HEALTH`)**와 **Flash-Lite 카나리 체크(`CANARY`)**가 실행되며, 전문은 `~/.agy_research/reports/<REQUEST_ID>.md`에 저장되고 압축 요약만 출력된다.
 - 요약만으로 부족한 스니펫·표만 `OMITTED_SECTIONS` 줄 범위로 `Read(file_path, offset, limit)`으로 부분 열람한다.
-- `[공식스펙]`, `[벤더주장]`, `[실전/합의]`, `[실전/개별사례]`, `[추론]`, `[미확인]` 및 `DEAD_404_URLS`·`CANARY` 경고를 투명하게 구분해 보고한다.
+- `tech`: `[공식스펙]`, `[벤더주장]`, `[실전/합의]`, `[실전/개별사례]`, `[추론]`, `[미확인]` / `general`: `[공식/1차]`, `[업체주장]`, `[실사용/합의]`, `[실사용/개별사례]`, `[추론]`, `[미확인]` 및 `DEAD_404_URLS`·`CANARY` 경고를 투명하게 구분해 보고한다.

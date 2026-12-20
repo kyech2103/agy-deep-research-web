@@ -27,7 +27,7 @@ from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 for _stream in (sys.stdout, sys.stderr):
@@ -43,6 +43,8 @@ MAX_PASS2_BODY_CHARS = 28000
 DEFAULT_MAX_WAIT_SECONDS = 1200
 RECENT_HISTORY_LIMIT = 5
 MAX_URLS_TO_VERIFY = 20
+PASS2_SETTLE_SECONDS = 90
+PASS2_RETRY_AFTER_SECONDS = 360
 PLACEHOLDER_PASSWORDS = {
     "",
     "xxxx xxxx xxxx xxxx",
@@ -136,7 +138,8 @@ def get_rate_limit_state(cfg: dict[str, str]) -> tuple[int, int, dict, float]:
         usage = {
             "date": today,
             "count": 0,
-            "last_ts": 0,
+            # keep the last send time across midnight so the cooldown/busy guard still applies
+            "last_ts": usage.get("last_ts", 0),
             "last_request_id": usage.get("last_request_id", ""),
             "last_title": usage.get("last_title", ""),
             "last_mode": usage.get("last_mode", ""),
@@ -175,6 +178,17 @@ def check_and_record_rate_limit(
                 f'`python "{Path(__file__)}" fetch --id {last_id} --wait 720`으로 회수하세요.'
             )
         sys.exit("\n".join(lines))
+    # Busy guard: the Gemini Gmail monitor handles one job at a time. An ultra job (Pass 1 + Pass 2)
+    # keeps it busy ~10-14 min after the Pass 1 send; a mail arriving meanwhile is silently dropped.
+    busy_min = {"ultra": 14, "deep": 7}.get(usage.get("last_depth", ""), 0)
+    last_id = usage.get("last_request_id", "")
+    last_done = bool(last_id) and any((BASE_DIR / "reports").glob(f"{last_id}*.md"))
+    if last_id and not last_done and elapsed_min < busy_min:
+        wait_left = round(busy_min - elapsed_min, 1)
+        sys.exit(
+            f"[BUSY] 직전 요청 {last_id}({usage.get('last_depth')})를 Gemini 모니터가 아직 처리 중일 수 있습니다. "
+            f"동시에 보내면 새 요청이 조용히 누락됩니다. {wait_left}분 후 다시 send 하세요(이 요청은 발송되지 않았습니다)."
+        )
     if not dry_run:
         now_ts = time.time()
         usage["count"] += 1
@@ -445,6 +459,8 @@ def cmd_status(_args, cfg: dict[str, str]) -> None:
     print(f"ENV_PATH: {ENV_PATH}")
     print(f"GMAIL_USER: {cfg.get('GMAIL_USER', '(unset)')}")
     print(f"GMAIL_TRIGGER_TO: {cfg.get('GMAIL_TRIGGER_TO', '(unset)')}")
+    if cfg.get("GMAIL_TRIGGER_TO_P2"):
+        print(f"GMAIL_TRIGGER_TO_P2: {cfg['GMAIL_TRIGGER_TO_P2']}")
     print(f"GMAIL_APP_PASSWORD: {'CONFIGURED' if pw_ok else 'NOT_SET (Edit .env before sending)'}")
     print(f"RESULT_BACKEND: {backend}")
     print(f"TODAY_USAGE: {usage['count']}/{daily_limit}")
@@ -557,7 +573,7 @@ def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) ->
     def _probe(url: str) -> tuple[str, str]:
         if not _is_public_http_host(url, resolve_dns=True):
             return ("restricted", "PRIVATE_IP_BLOCKED")
-        req = Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; AgyResearchLinkCheck/2.0)"})
+        req = Request(quote(url, safe=":/?#[]@!$&'()*+,;=%~"), headers={"User-Agent": "Mozilla/5.0 (compatible; AgyResearchLinkCheck/2.0)"})
         try:
             with opener.open(req, timeout=8) as resp:
                 code = getattr(resp, "status", 200) or 200
@@ -635,7 +651,38 @@ def _send_smtp_message(cfg: dict[str, str], subject: str, full_body: str) -> Non
         sys.exit(f"[ERROR] SMTP 발송 실패: {exc}")
 
 
-def _build_mode_anchor(mode: str, depth: str, as_of_date: str) -> tuple[int, str]:
+def _build_general_anchor(mode: str, depth: str, as_of_date: str) -> tuple[int, str]:
+    """Anchors for non-coding topics (reference/landscape/service-structure/everyday research)."""
+    if depth == "standard":
+        return (
+            8,
+            f"[실행 앵커 — general / {mode} / standard (일반·레퍼런스 조사 · 기준일: {as_of_date})]\n"
+            f"1. 빠른 교차검증 모드: 유효 검색·원문 열람 8~12회(1라운드 허용, 4분 Soft-Deadline), 핵심 사실·수치·날짜는 1차 원문 확인.\n"
+            f"2. Verbatim Quote(5단어+ 원문 인용 `QUOTE:\"...\"`) + 출처 분류 엄수 및 말미 '## 검증 메타데이터' 3줄 필수 기록.\n",
+        )
+    if mode == "reason":
+        return (
+            14,
+            f"[실행 앵커 — general / reason / {depth} (일반 주제 의사결정·구조 추론 · 기준일: {as_of_date})]\n"
+            f"1. [Soft-Deadline Circuit Breaker] 시작 4분 또는 유효 조회 24회 도달 시 즉시 탐색을 마치고 Draft를 저장하라.\n"
+            f"2. Phase 0 전제·판단 기준 고정(2~3줄) → Phase 1 근거 확보(최소 7회: 공식/1차 출처 + 실사용자 후기·커뮤니티·전문 매체) → Phase 2 상호 배타적 대안 3개·트레이드오프 비교 → Phase 3 반례 공격 3건 + Round 2 표적 반증(최소 7회, 총 14~22회) 완료 전 초안 작성 금지.\n"
+            f"3. [Verbatim Quote & 플랜 B] 핵심 사실·수치·정책·가격·날짜마다 URL + 원문 5단어+ `QUOTE:\"...\"` 필수. 주력안과 공유 실패 요인이 없는 플랜 B + 사용자가 5분 안에 직접 확인할 `가장 싼 확인 방법`(어디서 무엇을 보면 되는지) 필수 수록. 코드·CLI 명령은 요청된 경우에만 넣는다.\n"
+            f"4. 차단 URL 미산입·1:1 대체, 출처 분류([공식/1차]/[업체주장]/[실사용/합의]/[실사용/개별사례]/[추론]) 엄수, 말미 '## 검증 메타데이터' 3줄(AUDIT_COUNTS / AUDIT_R2_VERIFIED / AUDIT_UNVERIFIED_DROPPED) 필수 기록.\n",
+        )
+    return (
+        18,
+        f"[실행 앵커 — general / research / {depth} (일반·레퍼런스·서비스 구조 조사 · 기준일: {as_of_date})]\n"
+        f"1. [Soft-Deadline Circuit Breaker] 시작 4분 또는 유효 조회 24회 도달 시 즉시 탐색을 마치고 Draft를 저장하라.\n"
+        f"2. Phase 1 다축 병렬 탐색(공식/1차 출처: 기관·업체 공식 페이지·도움말·약관·보도자료 + 실사용/커뮤니티: 블로그·포럼·Reddit·네이버 블로그/카페·브런치·전문 매체 + 반례/비교 글, 최소 검색 5회 + 원문 열람 8페이지) → Phase 2 Round 2 표적 검증(최소 추가 검색 2회 + 원문 열람 4페이지: 핵심 사실·수치 1차 원문 대조, 공식 vs 실사용 충돌 해소) → 유효 합계 18~24회 완료 전 초안 작성 금지.\n"
+        f"3. [레퍼런스 지도] 질문이 '어디에 정리 글이 많은지'·'보통 어떻게 구성되는지' 류이면 출처별(사이트/채널) 성격·신뢰도·갱신 빈도를 표로, 대표 사례 3~6개의 공통 구성 요소와 차이를 비교 표로 정리하라.\n"
+        f"4. [Verbatim Quote & 플랜 B] 핵심 사실·수치·정책·날짜에 URL + 원문 5단어+ `QUOTE:\"...\"` 필수. 주력 결론이 틀릴 때의 대안 + 사용자가 5분 안에 직접 확인할 `가장 싼 확인 방법` 수록. 코드·CLI 명령은 요청된 경우에만 넣는다.\n"
+        f"5. 차단 URL 미산입·1:1 대체, 출처 분류([공식/1차]/[업체주장]/[실사용/합의]/[실사용/개별사례]/[추론]) 엄수, 말미 '## 검증 메타데이터' 3줄 필수 기록.\n",
+    )
+
+
+def _build_mode_anchor(mode: str, depth: str, as_of_date: str, domain: str = "tech") -> tuple[int, str]:
+    if domain == "general":
+        return _build_general_anchor(mode, depth, as_of_date)
     if depth == "standard":
         return (
             8,
@@ -671,7 +718,16 @@ def _build_pass2_body(
     pass1_text: str,
     url_audit: dict,
     canary_msg: str,
+    domain: str = "tech",
 ) -> str:
+    if domain == "general":
+        item_b = "   (b) Pass 1의 모든 핵심 사실·수치·가격·정책·날짜·사이트/서비스 특징을 1차 원문(공식 페이지·도움말·원 게시글)으로 적대 반증하고, 틀린 부분은 직접 패치하라. 코드·CLI는 원 질문이 요구한 경우에만 검증하라.\n"
+        item_c = "   (c) 주력 결론의 치명적 2차 함정 2건 이상을 추가로 파헤치고, 주력안과 공유 실패 요인이 없는 플랜 B + 사용자가 5분 안에 직접 확인할 `가장 싼 확인 방법`을 완성하라.\n"
+        p2_url_hint = "살아있는 1차 공식/원 게시글 URL"
+    else:
+        item_b = "   (b) Pass 1 코드/스니펫의 모든 CLI 플래그·설정 키·환경변수·버전·API 헤더·OS(특히 Windows 11) 호환성을 1차 원문으로 적대 반증하고, 틀린 부분은 직접 패치하라.\n"
+        item_c = "   (c) 주력안의 치명적 2차 함정 2건 이상을 추가로 파헤치고, 주력안과 공유 장애점(SPOF)이 0인 플랜 B + 5분 로컬 `Cheapest Kill-Test` 명령어를 완성하라.\n"
+        p2_url_hint = "살아있는 1차 공식/GitHub URL"
     dead_lines = (
         "\n".join(f"- [{code}] {u}" for u, code in url_audit.get("dead", []))
         if url_audit.get("dead")
@@ -684,6 +740,7 @@ def _build_pass2_body(
         f"REQUEST_ID: {req_id_p2}\n"
         f"AS_OF_DATE: {as_of_date}\n"
         f"DELIVERY_MODE: {backend}\n"
+        f"RESEARCH_DOMAIN: {domain}\n"
         f"RESEARCH_MODE: {mode}\n"
         f"RESEARCH_DEPTH: ultra_pass2\n"
         f"MIN_LOOKUPS: 14\n"
@@ -692,9 +749,9 @@ def _build_pass2_body(
         f"[PASS 2: DISCARD-ALL 클린 컨텍스트 적대 반증 + 404 대체 + 3티어 Triage QA + 완결 최종본 합성]\n"
         f"1. [Soft-Deadline] 시작 4분 또는 유효 조회 20회 도달 시 즉시 탐색을 마치고 최종본을 Draft에 저장하라.\n"
         f"2. 너는 Pass 1의 탐색 노이즈에서 분리된 독립 검증·진화 담당이다. 아래 Pass 1 보고서를 그대로 믿지 말고 14~18회 신규 1차 원문 조회로:\n"
-        f"   (a) 기계 검사에서 적발된 죽은 404 URL을 살아있는 1차 공식/GitHub URL로 1:1 대체하라.\n"
-        f"   (b) Pass 1 코드/스니펫의 모든 CLI 플래그·설정 키·환경변수·버전·API 헤더·OS(특히 Windows 11) 호환성을 1차 원문으로 적대 반증하고, 틀린 부분은 직접 패치하라.\n"
-        f"   (c) 주력안의 치명적 2차 함정 2건 이상을 추가로 파헤치고, 주력안과 공유 장애점(SPOF)이 0인 플랜 B + 5분 로컬 `Cheapest Kill-Test` 명령어를 완성하라.\n"
+        f"   (a) 기계 검사에서 적발된 죽은 404 URL을 {p2_url_hint}로 1:1 대체하라.\n"
+        f"{item_b}"
+        f"{item_c}"
         f"3. [임의 삭제 금지 — 3티어 Triage QA 섹션 필수] Pass 1의 유효한 통찰을 문자 일치 편향으로 지우지 말고, 패치된 완결 보고서 본문 말미에 반드시 `## 3티어 독립 검증 리포트 (Pass 2 Triage QA)` 섹션을 추가해 `[CONTRADICTED_WITH_QUOTE]`(원문 5단어+ 인용+수정패치), `[FLAGGED_UNVERIFIED]`(미확인 배지 보존), `[SUPPORTED]`(통과 요약)을 기재하라.\n"
         f"4. 첫 줄은 반드시 `REQUEST_ID: {req_id_p2}`로 시작하고, 임시보관함 제목은 `[AGY-REPORT] {req_id_p2}`로 저장하라.\n\n"
         f"### 원래 질문\n{orig_question[:2500]}\n\n"
@@ -772,6 +829,49 @@ def _print_fetched_report(
             print(f"NOTE: 표·코드 스니펫 등 상세 내용이 필요할 때만 {report_path}의 해당 줄 범위를 읽거나 `--full`을 사용하세요.")
 
 
+def _dispatch_and_poll_pass2(
+    cfg: dict[str, str],
+    req_id_p2: str,
+    subj_p2: str,
+    body_p2: str,
+    p2_path: Path,
+    p2_wait: int,
+    settle_sec: int = PASS2_SETTLE_SECONDS,
+    retry_after_sec: int = PASS2_RETRY_AFTER_SECONDS,
+    send_fn=_send_smtp_message,
+    poll_fn=_poll_until_fetched,
+    sleep_fn=time.sleep,
+) -> tuple[bool, dict[str, str], str, int]:
+    """Route Pass 2 to a dedicated monitor (`GMAIL_TRIGGER_TO_P2`) with zero settle wait when configured,
+    else wait `settle_sec` on the shared monitor; retry once on a fresh subject thread if no Draft arrives."""
+    p2_to = cfg.get("GMAIL_TRIGGER_TO_P2", "").strip()
+    dedicated_p2 = bool(p2_to and p2_to != cfg.get("GMAIL_TRIGGER_TO", "").strip())
+    send_cfg = {**cfg, "GMAIL_TRIGGER_TO": p2_to} if p2_to else cfg
+    effective_settle = 0 if dedicated_p2 else settle_sec
+    if effective_settle > 0:
+        print(f"PASS2_SETTLE_WAIT: {effective_settle}s", flush=True)
+        sleep_fn(effective_settle)
+
+    send_fn(send_cfg, subj_p2, body_p2)
+    dest_hint = f" -> {p2_to}" if dedicated_p2 else ""
+    print(f"PASS2_SENT: {req_id_p2}{dest_hint}", flush=True)
+
+    first_wait = min(p2_wait, retry_after_sec) if p2_wait > retry_after_sec else p2_wait
+    ok2, meta2, err2 = poll_fn(req_id_p2, cfg, p2_path, first_wait, refresh=True)
+    if ok2:
+        return True, meta2, err2, 1
+
+    remaining = p2_wait - first_wait
+    if remaining < 180:
+        return False, meta2, err2, 1
+
+    # shortcut: single retry after 6m gateway timeout; if account-wide monitor cooldown still drops it, raise settle to ~15m
+    send_fn(send_cfg, f"{subj_p2} (retry)", body_p2)
+    print(f"PASS2_RETRY_SENT: {req_id_p2}{dest_hint} (after {first_wait}s no-draft)", flush=True)
+    ok2, meta2, err2 = poll_fn(req_id_p2, cfg, p2_path, remaining, refresh=True)
+    return ok2, meta2, err2, 2
+
+
 def cmd_send(args, cfg: dict[str, str]) -> None:
     if not args.approved:
         sys.exit(
@@ -805,12 +905,14 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
         backend = cfg.get("RESULT_BACKEND", "gmail_draft").lower()
         depth = args.depth
         mode = args.mode
-        min_lookups, mode_anchor = _build_mode_anchor(mode, depth, as_of_date)
+        domain = args.domain
+        min_lookups, mode_anchor = _build_mode_anchor(mode, depth, as_of_date, domain)
 
         full_body = (
             f"REQUEST_ID: {req_id}\n"
             f"AS_OF_DATE: {as_of_date}\n"
             f"DELIVERY_MODE: {backend}\n"
+            f"RESEARCH_DOMAIN: {domain}\n"
             f"RESEARCH_MODE: {mode}\n"
             f"RESEARCH_DEPTH: {depth}\n"
             f"MIN_LOOKUPS: {min_lookups}\n"
@@ -825,11 +927,12 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
         check_and_record_rate_limit(
             cfg,
             dry_run=False,
-            req_meta={"id": req_id, "title": clean_title, "mode": mode, "depth": depth},
+            req_meta={"id": req_id, "title": clean_title, "mode": f"{domain}/{mode}", "depth": depth},
         )
 
     print("STATUS: SENT")
     print(f"REQUEST_ID: {req_id}")
+    print(f"DOMAIN: {args.domain}")
     print(f"MODE: {mode}")
     print(f"DEPTH: {depth}")
     print(f"BACKEND: {backend}")
@@ -854,24 +957,29 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
         _, p1_canary_msg = _check_canary(p1_text, depth="ultra")
         print(f"PASS1_READY: {p1_backup} ({len(p1_text)} chars | {p1_canary_msg} | dead404={len(p1_url_audit['dead'])})")
 
-        # Dispatch Pass 2 immediately (internal 2-Pass continuation — clean Discard-All context!)
+        # Dispatch Pass 2 after settle wait (avoid colliding with Pass 1 wrap-up / monitor cooldown)
         req_id_p2 = f"{req_id}-P2"
         subj_p2 = f"[AGY-RESEARCH] {req_id_p2} | [P2 검증·패치] {clean_title[:45]}"
         body_p2 = _build_pass2_body(
-            req_id_p2, as_of_date, backend, mode, body, p1_text, p1_url_audit, p1_canary_msg
+            req_id_p2, as_of_date, backend, mode, body, p1_text, p1_url_audit, p1_canary_msg,
+            domain=args.domain,
         )
-        _send_smtp_message(cfg, subj_p2, body_p2)
         # Update usage count +1 for Pass 2 without blocking on cooldown
         usage = load_usage()
         usage["count"] = int(usage.get("count", 0)) + 1
         usage["last_ts"] = time.time()
         usage["last_request_id"] = req_id_p2
         save_usage(usage)
-        print(f"PASS2_SENT: {req_id_p2}")
 
         p2_path = resolve_report_path(req_id_p2, cfg)
-        p2_wait = max(360, wait_sec - 120)
-        ok2, meta2, err2 = _poll_until_fetched(req_id_p2, cfg, p2_path, p2_wait, refresh=True)
+        has_p2_monitor = bool(
+            cfg.get("GMAIL_TRIGGER_TO_P2", "").strip()
+            and cfg.get("GMAIL_TRIGGER_TO_P2", "").strip() != cfg.get("GMAIL_TRIGGER_TO", "").strip()
+        )
+        p2_wait = max(360, wait_sec - 120 - (0 if has_p2_monitor else PASS2_SETTLE_SECONDS))
+        ok2, meta2, err2, _attempts = _dispatch_and_poll_pass2(
+            cfg, req_id_p2, subj_p2, body_p2, p2_path, p2_wait
+        )
         if ok2:
             p2_text = p2_path.read_text(encoding="utf-8")
             _print_fetched_report(p2_path, p2_text, meta2, show_full=False, depth="ultra")
@@ -1003,6 +1111,12 @@ def main() -> None:
         choices=["research", "reason"],
         default="research",
         help="작업 모드: research(기본, 뼈+살 심층 조사 60:15:15:10) 또는 reason(근거 기반 심층 추론·반례 검증 30:35:25:10)",
+    )
+    p_send.add_argument(
+        "--domain",
+        choices=["tech", "general"],
+        default="tech",
+        help="주제 영역: tech(기본, 코딩·컴퓨터·개발·인프라) 또는 general(일상·비즈니스·사이트/서비스 레퍼런스 등 비코딩 주제)",
     )
     p_send.add_argument(
         "--depth",

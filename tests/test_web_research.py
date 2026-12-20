@@ -209,4 +209,64 @@ p2_body = w._build_pass2_body(
 )
 assert "RESEARCH_DEPTH: ultra_pass2" in p2_body and "https://example.com/dead" in p2_body
 
+# 9. v2.2 --domain general anchors & Korean-path URL encoding guard
+_, gen_research = w._build_mode_anchor("research", "deep", "2026-12-21", domain="general")
+assert "general / research / deep" in gen_research and "레퍼런스 지도" in gen_research
+p2_gen = w._build_pass2_body(
+    "20261221-123456-P2", "2026-12-21", "gmail_draft", "research", "질문", "p1", {"dead": [], "checked": 0, "ok": 0, "restricted": 0}, "PASS",
+    domain="general",
+)
+assert "RESEARCH_DOMAIN: general" in p2_gen and "가장 싼 확인 방법" in p2_gen
+from urllib.parse import quote as _quote
+assert "%ED%95%9C%EA%B8%80" in _quote("https://example.com/한글", safe=":/?#[]@!$&'()*+,;=%~")
+
+# 10. Pass 2 settle-wait, single-retry & dedicated monitor dispatch tests (zero network calls)
+sent_log, slept_log, poll_waits = [], [], []
+ok, _, _, tries = w._dispatch_and_poll_pass2(
+    {}, "20261218-111111-P2", "[AGY-RESEARCH] 20261218-111111-P2 | T", "body", pathlib.Path("p2.md"), 750,
+    settle_sec=90, retry_after_sec=360,
+    send_fn=lambda _c, s, _b: sent_log.append(s),
+    poll_fn=lambda _id, _c, _p, w_sec, refresh=True: (poll_waits.append(w_sec) or (True, {}, "")),
+    sleep_fn=lambda s: slept_log.append(s),
+)
+assert ok and tries == 1 and slept_log == [90] and poll_waits == [360] and len(sent_log) == 1
+
+sent_log2, poll_waits2 = [], []
+results = iter([(False, {}, ""), (True, {"timing": "ok"}, "")])
+ok, meta, _, tries = w._dispatch_and_poll_pass2(
+    {}, "20261218-111111-P2", "[AGY-RESEARCH] 20261218-111111-P2 | T", "body", pathlib.Path("p2.md"), 750,
+    settle_sec=90, retry_after_sec=360,
+    send_fn=lambda _c, s, _b: sent_log2.append(s),
+    poll_fn=lambda _id, _c, _p, w_sec, refresh=True: (poll_waits2.append(w_sec) or next(results)),
+    sleep_fn=lambda _s: None,
+)
+assert ok and tries == 2 and poll_waits2 == [360, 390] and sent_log2[1].endswith(" (retry)") and meta == {"timing": "ok"}
+
+sent_log3 = []
+ok, _, _, tries = w._dispatch_and_poll_pass2(
+    {}, "20261218-111111-P2", "[AGY-RESEARCH] 20261218-111111-P2 | T", "body", pathlib.Path("p2.md"), 400,
+    settle_sec=0, retry_after_sec=360,
+    send_fn=lambda _c, s, _b: sent_log3.append(s),
+    poll_fn=lambda _id, _c, _p, _w, refresh=True: (False, {}, ""),
+    sleep_fn=lambda _s: None,
+)
+assert (not ok) and tries == 1 and len(sent_log3) == 1
+
+# Dedicated Pass 2 monitor skips settle wait and overrides To address
+sent_to4, slept4 = [], []
+ok, _, _, tries = w._dispatch_and_poll_pass2(
+    {"GMAIL_TRIGGER_TO": "u+research@gmail.com", "GMAIL_TRIGGER_TO_P2": "u+research-p2@gmail.com"},
+    "20261218-222222-P2",
+    "[AGY-RESEARCH] 20261218-222222-P2 | T",
+    "body",
+    pathlib.Path("p2.md"),
+    840,
+    settle_sec=90,
+    retry_after_sec=360,
+    send_fn=lambda c, _s, _b: sent_to4.append(c["GMAIL_TRIGGER_TO"]),
+    poll_fn=lambda _id, _c, _p, _w, refresh=True: (True, {}, ""),
+    sleep_fn=lambda s: slept4.append(s),
+)
+assert ok and tries == 1 and slept4 == [] and sent_to4 == ["u+research-p2@gmail.com"]
+
 print("OK")

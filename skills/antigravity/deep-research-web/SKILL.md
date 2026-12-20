@@ -22,7 +22,8 @@ description: 코딩·컴퓨터·개발·인프라·OS/툴 작업 전용 심층 �
 > - **지금 당장 다음 줄을 못 치는 긴급 차단 상황:** Gmail 모니터 대기 대신 `_handoff/question.md`만 생성해 사용자가 제미나이 웹 일반 채팅에 직접 붙여넣고 즉시 답을 받아오도록 안내한다.
 > - **선행 조사·비동기 위임:** 아래 절차로 즉시 발송하고, 대기하는 동안 위임 주제와 무관한 로컬 파일 작업만 진행한다.
 
-## 2. 깊이(`--depth`) 및 모드(`--mode`) 선택 기준
+## 2. 도메인(`--domain`)·깊이(`--depth`)·모드(`--mode`) 선택 기준
+0. **도메인 선택 (`--domain`, 기본 `tech`)**: 코딩·컴퓨터·개발·인프라·OS/툴이면 `tech`, 아니면(레퍼런스·시장·일상·비즈니스 조사) `general`.
 1. **깊이 선택 (`--depth`)**:
    - **`--depth ultra` (권장 · 5시간 2회 조건 풀파워 · 원스톱 2-Pass, ~8~12분)**: Pass 1(20~24회 뼈+살 탐색·Verbatim-Quote 원장) → 로컬 Python 자동 **HTTP 404 링크 검수 + Flash-Lite 카나리 체크** → Pass 2(`Discard-All` 클린 컨텍스트 14~18회 스니펫/CLI 플래그/버전 적대 반증 + 404 대체 + 3티어 Triage QA + 완결 최종본). 중요한 코딩 설계·복합 버그·장기 의존성 결정에 기본 사용한다.
    - **`--depth deep` (고밀도 1-Pass, ~4~6분)**: 18~24회(4분 Soft-Deadline) + 5단어+ `QUOTE` 원장 + Zero-Shared-SPOF 플랜 B + 5분 `Cheapest Kill-Test` + 로컬 HTTP 404·카나리 검수. 빠른 중간 조사에 사용한다.
@@ -50,7 +51,7 @@ $qf = Join-Path $dir "question.md"
 [System.IO.File]::WriteAllText($qf, $q, [System.Text.UTF8Encoding]::new($false))
 $s = "$env:USERPROFILE\.agy_research\web_research.py"
 # 원스톱 2-Pass (ultra) 또는 고밀도 1-Pass (deep)
-& python $s send --title "<짧은제목>" --body-file $qf --mode <research|reason> --depth ultra --wait 960 --approved
+& python $s send --title "<짧은제목>" --body-file $qf --domain <tech|general> --mode <research|reason> --depth ultra --wait 960 --approved
 ```
 
 **macOS / Linux (Bash):**
@@ -59,12 +60,12 @@ mkdir -p _handoff && cat > _handoff/question.md <<'Q'
 <질문 본문>
 Q
 S="$HOME/.agy_research/web_research.py"
-python3 "$S" send --title "<짧은제목>" --body-file _handoff/question.md --mode <research|reason> --depth ultra --wait 960 --approved
+python3 "$S" send --title "<짧은제목>" --body-file _handoff/question.md --domain <tech|general> --mode <research|reason> --depth ultra --wait 960 --approved
 ```
 
    - 빠른 1-Pass 조사는 `--depth deep --wait 720`, 경량 교차검증은 `--depth standard --wait 420`을 사용한다.
 3. 발송을 걸고 같은 턴에서 사용자에게 1줄로 발송 주제와 선택한 모드·깊이만 알린 뒤 **추가 도구 호출 없이 턴을 종료**하고 백그라운드 완료 알림을 기다린다.
-   - 출력에 `[BLOCKED]`가 있으면 **재발송하지 않는다.** 동일 주제면 출력된 `LAST_REQUEST_ID`로 `fetch --id <LAST_REQUEST_ID> --wait 720`만 실행해 기존 보고서를 회수한다.
+   - 출력에 `[BLOCKED]` 또는 `[BUSY]`가 있으면 **재발송하지 않는다.** 동일 주제면 출력된 `LAST_REQUEST_ID`로 `fetch --id <LAST_REQUEST_ID> --wait 720`만 실행해 기존 보고서를 회수한다.
    - `STATUS: PASS2_PENDING_FALLBACK_TO_PASS1`이 출력되면 이미 회수된 Pass 1 보고서(`*_pass1.md`)로 즉시 답변하거나, `PASS2_RESUME_HINT`로 Pass 2 완료본을 추가 회수할 수 있다.
 
 ## 3-1. 위임 후 금지 사항
@@ -77,4 +78,4 @@ python3 "$S" send --title "<짧은제목>" --body-file _handoff/question.md --mo
 - `fetch --wait 0` 반복 폴링이나 `manage_task` 반복 상태 확인 금지(대기 중 AGY 토큰 소모 0).
 - **자동 기계 검수 + 요약 우선 회수:** `web_research.py`는 완료 시 자동으로 **로컬 HTTP 404 기계 검수(`URL_HEALTH`)**와 **Flash-Lite 무음 강등 카나리 체크(`CANARY`)**를 실행하고, 전문은 `PATH`에 저장한 뒤 압축 요약(`3줄 결론` + `플랜 B / Kill-Test` + `3티어 QA` + `미확인/충돌` + `1차 URL` + `AUDIT_*` + `OMITTED_SECTIONS`)만 출력한다.
   - 세부 스니펫·표가 필요할 때만 `OMITTED_SECTIONS`에 나온 줄 범위로 `read_file(Path, StartLine, EndLine)`을 호출한다.
-- **5단계 출처 투명성:** `[공식스펙]`, `[벤더주장]`, `[실전/합의]`, `[실전/개별사례]`, `[추론]`, `[미확인]` 및 `DEAD_404_URLS`·`CANARY` 경고를 투명하게 구분해 보고한다.
+- **출처 투명성:** `tech`: `[공식스펙]`, `[벤더주장]`, `[실전/합의]`, `[실전/개별사례]`, `[추론]`, `[미확인]` / `general`: `[공식/1차]`, `[업체주장]`, `[실사용/합의]`, `[실사용/개별사례]`, `[추론]`, `[미확인]` 및 `DEAD_404_URLS`·`CANARY` 경고를 투명하게 구분해 보고한다.
