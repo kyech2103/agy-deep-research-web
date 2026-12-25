@@ -1154,4 +1154,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import updates
+    try:
+        main()
+    finally:
+        updates.notice()

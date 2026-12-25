@@ -79,3 +79,4 @@ python3 "$S" send --title "<짧은제목>" --body-file _handoff/question.md --do
 - **자동 기계 검수 + 요약 우선 회수:** `web_research.py`는 완료 시 자동으로 **로컬 HTTP 404 기계 검수(`URL_HEALTH`)**와 **Flash-Lite 무음 강등 카나리 체크(`CANARY`)**를 실행하고, 전문은 `PATH`에 저장한 뒤 압축 요약(`3줄 결론` + `플랜 B / Kill-Test` + `3티어 QA` + `미확인/충돌` + `1차 URL` + `AUDIT_*` + `OMITTED_SECTIONS`)만 출력한다.
   - 세부 스니펫·표가 필요할 때만 `OMITTED_SECTIONS`에 나온 줄 범위로 `read_file(Path, StartLine, EndLine)`을 호출한다.
 - **출처 투명성:** `tech`: `[공식스펙]`, `[벤더주장]`, `[실전/합의]`, `[실전/개별사례]`, `[추론]`, `[미확인]` / `general`: `[공식/1차]`, `[업체주장]`, `[실사용/합의]`, `[실사용/개별사례]`, `[추론]`, `[미확인]` 및 `DEAD_404_URLS`·`CANARY` 경고를 투명하게 구분해 보고한다.
+- `[UPDATE]` 줄이 출력되면 새 버전이 나온 것이다. 답을 마친 뒤 함께 출력된 명령과 같이 한 줄로 알리고, 사용자가 시킬 때만 그 명령을 실행한다.

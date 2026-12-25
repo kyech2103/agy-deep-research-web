@@ -44,7 +44,7 @@ chmod +x ./scripts/install.sh
 ```
 
 설치 항목:
-- `~/.agy_research/web_research.py` 복사
+- `~/.agy_research/web_research.py`, `updates.py`(새 버전 알림) 복사
 - `~/.agy_research/.env`가 없을 때만 `.env.example` 복사 (기존 `.env` 보존)
 - Antigravity: `~/.gemini/config/skills/deep-research-web/SKILL.md`
 - Claude Code: `~/.claude/skills/deep-research-web/SKILL.md`

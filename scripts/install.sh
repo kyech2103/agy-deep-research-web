@@ -33,7 +33,7 @@ BRIDGE_DIR="${AGY_RESEARCH_DIR:-$HOME/.agy_research}"
 
 echo "[1/3] Installing web_research.py into $BRIDGE_DIR ..."
 mkdir -p "$BRIDGE_DIR/reports"
-cp "$REPO_ROOT/scripts/web_research.py" "$BRIDGE_DIR/web_research.py"
+cp "$REPO_ROOT/scripts/web_research.py" "$REPO_ROOT/scripts/updates.py" "$BRIDGE_DIR/"
 chmod +x "$BRIDGE_DIR/web_research.py"
 
 ENV_PATH="$BRIDGE_DIR/.env"

@@ -56,3 +56,4 @@ PY=$(command -v python3 || command -v python)
 - 완료 시 자동으로 **로컬 HTTP 404 기계 검수(`URL_HEALTH`)**와 **Flash-Lite 카나리 체크(`CANARY`)**가 실행되며, 전문은 `~/.agy_research/reports/<REQUEST_ID>.md`에 저장되고 압축 요약만 출력된다.
 - 요약만으로 부족한 스니펫·표만 `OMITTED_SECTIONS` 줄 범위로 `Read(file_path, offset, limit)`으로 부분 열람한다.
 - `tech`: `[공식스펙]`, `[벤더주장]`, `[실전/합의]`, `[실전/개별사례]`, `[추론]`, `[미확인]` / `general`: `[공식/1차]`, `[업체주장]`, `[실사용/합의]`, `[실사용/개별사례]`, `[추론]`, `[미확인]` 및 `DEAD_404_URLS`·`CANARY` 경고를 투명하게 구분해 보고한다.
+- `[UPDATE]` 줄이 출력되면 새 버전이 나온 것이다. 답을 마친 뒤 함께 출력된 명령과 같이 한 줄로 알리고, 사용자가 시킬 때만 그 명령을 실행한다.

@@ -1,4 +1,4 @@
-# AGY Deep Research Web (`agy-deep-research-web` v2.2)
+# AGY Deep Research Web (`agy-deep-research-web` v2.3)
 
 **무엇을 하나요?**
 1. Claude Code·Antigravity에서 코딩·개발 관련 조사가 필요할 때, 질문을 내 Gmail로 보내 Gemini(Gmail 모니터 예약 작업)가 웹을 조사하게 합니다.
@@ -43,6 +43,9 @@ v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩�
 - **1단계 조사 (`--depth deep`)**: 18~24번 찾아보고, 출처 원문 인용, 같은 약점이 없는 차선책, 5분 안에 직접 돌려 볼 수 있는 검증 명령을 반드시 넣게 합니다.
 - **자동 점검 결과 출력**: `fetch`나 `send --wait`가 끝나면 `CANARY`(결과가 부실한지)와 `URL_HEALTH`(링크 점검: 확인 수, 정상, 접근 제한, 404)를 함께 보여 줍니다.
 - **외부 패키지 없음**: Python 표준 라이브러리(`smtplib`, `imaplib`, `urllib`, `concurrent.futures`)만 씁니다.
+
+### v2.3 새 버전 알림
+- 새 정식 버전이 나오면 하루 한 번 알려 주고, 명령 하나로 받습니다. 조사 방식은 v2.2와 같습니다. 자세한 내용은 [새 버전 알림](#새-버전-알림)에 있습니다.
 
 ### v2.2 추가 개선·오류 수정
 - **비코딩 주제 지원 (`--domain general`)**: 코딩·개발 외 일상·시장·레퍼런스 조사에도 맞게 출처·비교표·5분 확인 방법 앵커를 분리했습니다 (`--domain tech`가 기본값).
@@ -134,6 +137,7 @@ agy-deep-research-web/
 ├── .env.example                                   # Gmail 앱 비밀번호 설정 템플릿
 ├── scripts/
 │   ├── web_research.py                            # 메일 발송·회수, 2단계 조사, 링크·부실 점검 (표준 라이브러리만)
+│   ├── updates.py                                 # 새 버전 알림과 받기
 │   ├── install.ps1                                # Windows 원클릭 설치 스크립트
 │   └── install.sh                                 # macOS / Linux 원클릭 설치 스크립트
 ├── prompts/
@@ -142,6 +146,7 @@ agy-deep-research-web/
 │   ├── antigravity/deep-research-web/SKILL.md     # Antigravity(AGY)용 v2 스킬
 │   └── claude-code/deep-research-web/SKILL.md     # Claude Code용 v2 스킬
 ├── tests/
+│   ├── test_updates.py                            # 새 버전 알림·받기 테스트
 │   └── test_web_research.py                       # MIME 정제·요약·카나리·URL 필터·Pass 2 단위 테스트
 └── docs/
     ├── architecture-diagram-ko.jpg                # 전체 아키텍처 다이어그램 (한글)
@@ -206,6 +211,23 @@ python ~/.agy_research/web_research.py send \
   --body-file _handoff/question.md \
   --mode research --depth ultra --wait 960 --approved
 ```
+
+---
+
+## 새 버전 알림
+
+`web_research.py`를 실행하면 하루 한 번 GitHub에 새 정식 버전이 있는지 묻고, 있으면 `[UPDATE]` 줄로 알려 줍니다. 저절로 바뀌지는 않습니다. 받으려면 함께 나온 명령을 실행합니다.
+
+```bash
+python ~/.agy_research/updates.py
+```
+
+- 직접 고친 코드가 있으면 아무것도 바꾸지 않고 멈춥니다. 직접 고친 문서는 그대로 두고 새 내용을 옆에 `.new` 파일로 넣습니다.
+- `.env`, 사용 기록, 보고서는 건드리지 않습니다. Gemini 예약 작업 프롬프트는 직접 다시 붙여넣어야 하며, 바뀌면 Release 설명에 적습니다.
+- GitHub에는 버전 번호만 묻고 질문이나 개인 자료는 보내지 않습니다. 끄려면 환경 변수 `NO_UPDATE_NOTIFIER=1`을 설정합니다.
+- **v2.3.0 전에 설치했다면** 알림 기능이 없으므로, 저장소를 새로 받아 설치를 한 번 다시 해야 합니다.
+
+새 버전을 낼 때는 `updates.py`의 `VERSION`을 올려 푸시한 뒤, 같은 숫자의 태그(예: `v2.4.0`)로 GitHub Release를 만듭니다. Release를 만들어야 알림이 갑니다.
 
 ---
 

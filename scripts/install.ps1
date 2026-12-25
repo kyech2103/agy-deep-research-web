@@ -20,7 +20,9 @@ $ReportsDir = Join-Path $BridgeDir "reports"
 
 Write-Host "[1/3] Installing web_research.py into $BridgeDir ..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $BridgeDir, $ReportsDir | Out-Null
-Copy-Item (Join-Path $RepoRoot "scripts\web_research.py") (Join-Path $BridgeDir "web_research.py") -Force
+foreach ($File in @("web_research.py", "updates.py")) {
+    Copy-Item (Join-Path $RepoRoot "scripts\$File") (Join-Path $BridgeDir $File) -Force
+}
 
 $EnvPath = Join-Path $BridgeDir ".env"
 if (-not (Test-Path $EnvPath)) {
