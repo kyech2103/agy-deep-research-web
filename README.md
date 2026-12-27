@@ -1,9 +1,9 @@
-# AGY Deep Research Web (`agy-deep-research-web` v2.4)
+# AGY Deep Research Web (`agy-deep-research-web` v2.5)
 
 **무엇을 하나요?**
 1. Claude Code·Antigravity에서 코딩·개발 관련 조사가 필요할 때, 질문을 내 Gmail로 보내 Gemini(Gmail 모니터 예약 작업)가 웹을 조사하게 합니다.
 2. Gemini가 임시보관함에 남긴 보고서를 IMAP으로 가져와 출처 링크가 살아 있는지 자동으로 확인하고, 전문은 로컬에 저장합니다.
-3. Claude에는 핵심 요약만 돌아와 토큰을 아낍니다. Python 표준 라이브러리만 쓰고, 1회 4~12분 걸립니다.
+3. Claude에는 핵심 요약만 돌아와 토큰을 아낍니다. Python 표준 라이브러리만 쓰고, 1회 8~12분 걸립니다.
 
 > [!CAUTION]
 > **사용 전 위험성 및 책임 안내 (본인 판단하에 사용하세요)**
@@ -15,14 +15,14 @@
 - 공식 문서 근거와 GitHub·커뮤니티의 실제 장애 사례
 - 출처 원문을 5단어 이상 그대로 옮긴 인용 (지어낸 근거 방지)
 - 주력안이 실패해도 쓸 수 있는 독립 차선책(Plan B)과, 5분 안에 직접 확인해 볼 수 있는 검증 명령
-- `--depth ultra`를 쓰면 1차 보고서의 죽은 링크와 오류를 2차 조사에서 다시 반박·보완
+- 모든 요청이 1차 보고서의 죽은 링크와 오류를 2차 조사에서 다시 반박·보완(2-Pass 고정)
 
 ### 아래 문서에 나오는 용어
 
 | 용어 | 뜻 |
 | :--- | :--- |
 | 뼈 / 살 | 공식 스펙·문서 / 현장 장애 사례 |
-| Pass 1 / Pass 2 | 1차 조사 / 1차 결과를 새 맥락에서 다시 검증하는 2차 조사 (`--depth ultra`) |
+| Pass 1 / Pass 2 | 1차 조사 / 1차 결과를 새 맥락에서 다시 검증하는 2차 조사 (항상 실행) |
 | Discard-All | 앞 단계의 대화 맥락을 버리고 핵심 근거만으로 새로 다시 쓰기 |
 | Zero-Shared-SPOF 플랜 B | 주력안과 같은 약점(단일 장애점)을 공유하지 않는 차선책 |
 | Cheapest Kill-Test | 주력안이 틀렸는지 가장 싸게(5분 내) 확인하는 명령 |
@@ -35,14 +35,18 @@
 
 v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩·개발 조사에 집중**하고, v1을 쓰면서 겪은 문제(한 번에 너무 많이 조사시키면 검증이 빠지고 시간 초과가 나는 문제 등)를 고쳤습니다. 자세한 내용은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)에 있습니다.
 
-- **2단계 조사 (`--depth ultra`)**
+- **2단계 조사 (`ultra` 단일 고정)**
   - 1차 조사: 공식 문서와 실제 장애 사례를 20~24번 찾아봅니다. 4분이 지나거나 24번을 채우면 바로 결과를 저장합니다.
   - 로컬 점검: 내 컴퓨터의 Python이 1차 결과의 링크를 6개씩 동시에 열어 404를 찾고, 결과가 비정상적으로 짧거나 근거가 없는지 봅니다. AI 사용량은 들지 않습니다.
   - 2차 조사: 1차 대화를 버리고 새로 시작해 14~18번 더 찾아봅니다. 죽은 링크를 대체하고, 코드·CLI 옵션·설정 이름·OS 호환성이 맞는지 반박해 보고, 주장마다 근거 있음 / 확인 필요 / 근거와 모순을 표시합니다. 확인되지 않은 내용도 지우지 않고 표시만 합니다.
   - 2차 조사가 늦어지거나 실패하면 1차 결과(`*_pass1.md`)를 그대로 돌려줍니다.
-- **1단계 조사 (`--depth deep`)**: 18~24번 찾아보고, 출처 원문 인용, 같은 약점이 없는 차선책, 5분 안에 직접 돌려 볼 수 있는 검증 명령을 반드시 넣게 합니다.
 - **자동 점검 결과 출력**: `fetch`나 `send --wait`가 끝나면 `CANARY`(결과가 부실한지)와 `URL_HEALTH`(링크 점검: 확인 수, 정상, 접근 제한, 404)를 함께 보여 줍니다.
 - **외부 패키지 없음**: Python 표준 라이브러리(`smtplib`, `imaplib`, `urllib`, `concurrent.futures`)만 씁니다.
+
+### v2.5 단일 2-Pass(`ultra`) 고정·일일 상한 30회
+- **깊이 분기 제거**: `standard`/`deep` 분기로 품질이 낮아지는 일을 막기 위해 모든 조사를 2-Pass 독립 반증(`ultra`)으로 고정했습니다. 예전 호출에 남은 `--depth` 인자는 오류 없이 받아 항상 `ultra`로 실행합니다.
+- **카나리·엄밀도 검사 항상 실행**: `SKIP_STANDARD` 우회를 제거하고 `Busy` 가드를 `14분`(Pass 2 발송 후 `10분`)으로 단일화했습니다.
+- **기본 일일 상한**: `DAILY_LIMIT` 기본값을 `30`으로 조정했습니다(`v2.4.1`).
 
 ### v2.4 원스톱 요약 확장·인용/엄밀도 검증 보강
 - **요약에 답 전체 포함**: `DIGEST_MAX_CHARS`를 `8500`으로 확대하고 `결론`, `채택안/레퍼런스 지도/구현 패턴`, `플랜 B`, `Kill-Test`, `미확인/충돌`이 한 번에 반환되도록 조정했습니다(마지막 `미확인/충돌` 절이 잘리지 않음).
@@ -67,11 +71,11 @@ v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩�
 | 깨지는 지점 | 쿠키 만료, Google 내부 변경 | 쿼터·요금 정책 | 앱 비밀번호, Gemini 예약 작업/모델 UI 변경 |
 | 약관 측면 | 비공식 접근이라 계정 제재 위험이 큼 | 해당 서비스 약관 적용 | 공식 기능만 쓰지만 Google 약관은 그대로 적용 ([안내](#이용-조건-및-약관-안내-2026-12-05-기준)) |
 | 의존성 | Node·Playwright 등 | CLI·SDK 설치 | **Python 표준 라이브러리만** |
-| 응답 속도 | 수 초~수십 초 | 수 초~수십 초 | **비동기 4~6분(`deep`) / 8~12분(`ultra` 2-Pass)** |
+| 응답 속도 | 수 초~수십 초 | 수 초~수십 초 | **비동기 8~12분 (2-Pass 고정)** |
 
 ---
 
-## 아키텍처 흐름 (`v2.4`)
+## 아키텍처 흐름 (`v2.5`)
 
 ```mermaid
 %%{init: {'flowchart': {'wrappingWidth': 340, 'nodeSpacing': 24, 'rankSpacing': 30, 'padding': 8}}}%%
@@ -79,12 +83,11 @@ flowchart TD
     classDef local fill:#e8f0fe,stroke:#1a73e8,color:#174ea6,stroke-width:1.4px
     classDef gmail fill:#fff4e6,stroke:#e8590c,color:#5c2b00,stroke-width:1.4px
     classDef gemini fill:#e6fcf5,stroke:#0ca678,color:#0b5d47,stroke-width:1.4px
-    classDef gate fill:#fff0f6,stroke:#c2255c,color:#862e9c,stroke-width:1.4px
 
     subgraph S1["1단계 · 요청 발송 (Pass 1)"]
         direction LR
-        A["AGY · Claude Code<br/>/deep-research-web<br/>domain: tech / general<br/>mode · depth 지정"]:::local
-        B["web_research.py send<br/>3분 쿨다운 · 파일 락<br/>Busy 가드 (14m / 7m)"]:::local
+        A["AGY · Claude Code<br/>/deep-research-web<br/>domain: tech / general<br/>mode: research / reason"]:::local
+        B["web_research.py send<br/>3분 쿨다운 · 파일 락<br/>Busy 가드 (14m / P2 10m)"]:::local
         IN1["Gmail 받은편지함<br/>+research 트리거<br/>[AGY-RESEARCH]"]:::gmail
         P1["Gemini Pass 1 (4 Neon)<br/>tech: 공식스펙 + 이슈<br/>general: 1차출처 + 후기<br/>원문 인용 · 4분/24회"]:::gemini
         A -->|"1. 요청"| B -->|"2. SMTP"| IN1 -->|"3. 실행"| P1
@@ -94,11 +97,10 @@ flowchart TD
         direction LR
         DR1["Gmail 임시보관함<br/>발송 금지 · 초안 전용<br/>[AGY-REPORT]"]:::gmail
         CHK["web_research.py 자동 점검<br/>한글 URL quote() 인코딩<br/>6스레드 404 · CANARY 체크"]:::local
-        DEPTH{"depth == ultra?"}:::gate
-        DR1 -->|"5. IMAP 회수"| CHK --> DEPTH
+        DR1 -->|"5. IMAP 회수"| CHK
     end
 
-    subgraph S3["3단계 · 2차 클린 검증 (ultra 전용)"]
+    subgraph S3["3단계 · 2차 클린 검증 (항상 실행)"]
         direction LR
         IN2["Pass 2 트리거<br/>전용: GMAIL_TRIGGER_TO_P2<br/>공유: 90s 대기 · 1회 재시도"]:::gmail
         P2["Gemini Pass 2 (4 Neon)<br/>Discard-All 새 맥락<br/>404 대체 · 반박 · 플랜 B<br/>3티어 Triage QA"]:::gemini
@@ -108,24 +110,21 @@ flowchart TD
     OUT["최종 회수 · 원스톱 요약 반환<br/>결론 · 채택안/비교표 · 플랜 B · 확인 방법 · 미확인<br/>인용 대조(QUOTE_CHECK) · Pass 1 폴백"]:::local
 
     P1 -->|"4. 초안 저장"| DR1
-    DEPTH -->|"아니오 (standard / deep)"| OUT
-    DEPTH -->|"예 (6. 404·카나리 첨부)"| IN2
+    CHK -->|"6. 404·카나리 첨부"| IN2
     P2 -->|"8. 최종 초안 → IMAP"| OUT
 ```
 
-> 참고: `docs/architecture-diagram-ko.jpg`·`docs/architecture-diagram.jpg`는 v1(단일 패스·`tech` 전용) 시점의 구버전 참고 이미지이며, 최신 v2.4 흐름은 위 Mermaid 다이어그램을 기준으로 합니다.
+> 참고: `docs/architecture-diagram-ko.jpg`·`docs/architecture-diagram.jpg`는 v1(단일 패스·`tech` 전용) 시점의 구버전 참고 이미지이며, 최신 v2.5 흐름은 위 Mermaid 다이어그램을 기준으로 합니다.
 
 ---
 
-## 모드·깊이별 운용 가이드 (Google AI Pro 5시간 한도 기준)
+## 모드별 운용 가이드 (Google AI Pro 5시간 한도 기준)
 
-> **수치 성격 구분**: 아래의 조회 횟수(`8~12회`, `18~24회`, `34~42회`)와 4분 제한은 **프롬프트로 모델에 요청하는 목표치**이며 Python 코드가 강제하는 값이 아닙니다. 반면 2단계 조사 진행, 3분 간격, 일일 상한, 링크 404 점검과 내부망 접근 차단, 부실 결과 점검은 `web_research.py`가 **코드로 강제**합니다.
+> **수치 성격 구분**: 아래의 조회 횟수(`34~42회`)와 4분 제한은 **프롬프트로 모델에 요청하는 목표치**이며 Python 코드가 강제하는 값이 아닙니다. 반면 2단계 조사 고정, 3분 간격, 일일 상한, 링크 404 점검과 내부망 접근 차단, 부실 결과 점검은 `web_research.py`가 **코드로 강제**합니다.
 
-| 깊이 (`--depth`) | 호출 구성 (코드 강제) | 목표 검색·열람 (프롬프트 지시) | 예상 소요 | 권장 용도 |
+| 구성 | 호출 구성 (코드 강제) | 목표 검색·열람 (프롬프트 지시) | 예상 소요 | 비고 |
 | :--- | :--- | :---: | :---: | :--- |
-| **`ultra`** (가장 꼼꼼) | 2단계 조사 (1차 조사 → 로컬 링크·부실 점검 → 새 맥락에서 2차 반박·보완) | **34~42회** (20~24 + 14~18) | **8~12분** | 중요한 설계 결정, 복잡한 버그, 오래 쓸 라이브러리 선택 (5시간 한도 안에서 2회 이상 가능) |
-| **`deep`** (기본) | 1단계 조사 (공식 문서·장애 사례 + 반례 + 차선책 + 5분 검증 명령 + 로컬 링크·부실 점검) | **18~24회** (최대 4분) | **4~6분** | 평소의 최신 스펙·장애 조사, 구조 검토 |
-| **`standard`** (가벼움) | 1단계 빠른 확인 | **8~12회** | **2~4분** | 버전·옵션 정도의 간단한 확인 |
+| **`ultra` 고정** | 2단계 조사 (1차 조사 → 로컬 링크·인용·부실 점검 → 새 맥락에서 2차 반박·보완) | **34~42회** (20~24 + 14~18) | **8~12분** | 깊이 분기 제거 (5시간 한도 안에서 2회 이상 가능) |
 
 - **`--mode research`**: 최신 공식 문서·API/SDK 릴리스 노트 + GitHub Issues/PR·OS 장애·우회 방법을 찾고, 공식 설명과 실제 동작이 어디서 다른지 정리합니다.
 - **`--mode reason`**: 구조·설계 결정이나 두 번 이상 재발한 버그의 원인을 분석합니다. 서로 다른 대안 3개 이상을 비교하고, 각 안을 깨뜨리는 반례 3건을 찾습니다.
@@ -214,7 +213,7 @@ python ~/.agy_research/web_research.py status
 python ~/.agy_research/web_research.py send \
   --title "Node test runner vs Vitest" \
   --body-file _handoff/question.md \
-  --mode research --depth ultra --wait 960 --approved
+  --mode research --wait 960 --approved
 ```
 
 ---

@@ -100,10 +100,8 @@ python ~/.agy_research/web_research.py status
    python -I tests/test_web_research.py
    ```
 2. Antigravity 또는 Claude Code 새 세션에서 호출:
-   - **풀파워 2-Pass (`--depth ultra`)**:
+   - **원스톱 2-Pass (고정)**:
      > `/deep-research-web Windows 11 + Python 3.12 환경에서 MCP 서버 stdio 파이프가 간헐적으로 행(hang) 걸리는 원인과 최신 공식 스펙·GitHub 이슈 기반 우회 아키텍처를 조사해줘.`
-   - **고밀도 1-Pass (`--depth deep`)**:
-     > `/deep-research-web 2026년 기준 Node.js 내장 테스트 러너(node:test)와 Vitest의 최신 스펙 변경점과 실전 함정을 비교 정리해줘.`
 
 ---
 

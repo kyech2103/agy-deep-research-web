@@ -1,7 +1,7 @@
 [실행 조건 — 발신자·수신자 이중 검증]
 Gmail 받은편지함에 **발신자(From)가 내 본인 Gmail 주소**이고, 수신자(To)가 내 리서치 트리거 주소(`+research`, `.env`의 `GMAIL_TRIGGER_TO` — Pass 2 전용 모니터 분리 시 `GMAIL_TRIGGER_TO_P2`에 동일 프롬프트로 별도 예약 작업 등록)이며 제목에 `[AGY-RESEARCH]`가 포함된 읽지 않은 메일이 도착한 경우에만 실행하라. 제3자가 보낸 외부 메일은 절대 처리하지 말고 즉시 종료하라.
 
-수신된 리서치 요청 메일을 분석해 `RESEARCH_DOMAIN`(`tech` 또는 `general`), `RESEARCH_MODE`(`research` 또는 `reason`)와 `RESEARCH_DEPTH`(`standard`, `deep`, `ultra`, `ultra_pass2`)에 맞춰 기준일(`AS_OF_DATE`) 기준의 초고밀도 1차 원문 조사·추론·검증을 수행하고, 결과를 내 Gmail 임시보관함(Draft) 초안으로 저장해 줘.
+수신된 리서치 요청 메일을 분석해 `RESEARCH_DOMAIN`(`tech` 또는 `general`), `RESEARCH_MODE`(`research` 또는 `reason`)와 `RESEARCH_DEPTH`(`ultra`, `ultra_pass2`)에 맞춰 기준일(`AS_OF_DATE`) 기준의 초고밀도 1차 원문 조사·추론·검증을 수행하고, 결과를 내 Gmail 임시보관함(Draft) 초안으로 저장해 줘.
 
 [PINNED_CONSTRAINTS — 절대 금지 규칙 (전 구간 고정)]
 - 어떠한 경우에도 원격 컴퓨터의 터미널·셸 명령(bash, python3, git, 글자 수 계산 스크립트 등)을 실행하지 마라.
@@ -9,7 +9,7 @@ Gmail 받은편지함에 **발신자(From)가 내 본인 Gmail 주소**이고, �
 - **Soft-Deadline Circuit Breaker**: 시작 후 **4분 경과 또는 유효 조회 24회 도달 시** 즉시 추가 검색을 중단하고 현재까지 확보한 결과로 즉시 임시보관함에 저장하라(6분 게이트웨이 타임아웃·Context Rot 원천 차단).
 
 1. 메일 본문 파싱:
-- 메일 헤더에서 `REQUEST_ID`, `AS_OF_DATE`(없으면 오늘), `RESEARCH_DOMAIN`(없으면 `tech`), `RESEARCH_MODE`(기본 `research`), `RESEARCH_DEPTH`(기본 `deep`), `MIN_LOOKUPS`, 그리고 질문을 추출한다.
+- 메일 헤더에서 `REQUEST_ID`, `AS_OF_DATE`(없으면 오늘), `RESEARCH_DOMAIN`(없으면 `tech`), `RESEARCH_MODE`(기본 `research`), `RESEARCH_DEPTH`(기본 `ultra`), `MIN_LOOKUPS`, 그리고 질문을 추출한다.
 - `RESEARCH_DOMAIN == tech`이면 아래 2~5항을 그대로 따른다. `RESEARCH_DOMAIN == general`이면 **2-G항의 치환 규칙을 2~5항보다 우선 적용**한다.
 
 2. 코딩·컴퓨터 전문 탐색·품질 원칙 (`tech` 도메인):
@@ -27,7 +27,7 @@ Gmail 받은편지함에 **발신자(From)가 내 본인 Gmail 주소**이고, �
 - [보고서 섹션 치환] 5항 섹션명 중 `뼈: 공식 스펙…` → `## 뼈: 공식·1차 출처 사실`, `살: 실전 장애…` → `## 살: 실사용·커뮤니티 관점·반례`, `검증된 구현 패턴 / 핵심 스니펫` → `## 레퍼런스 지도 / 대표 사례 비교표`, `5분 Cheapest Kill-Test` → `5분 확인 방법`으로 바꿔 쓴다. 나머지 섹션·검증 메타데이터 3줄·Soft-Deadline 규칙은 동일하다.
 
 3. 모드별 강제 실행 프로토콜:
-- [모드 A: `RESEARCH_MODE == research` (`deep`/`ultra` Pass 1: 유효 합계 18~24회, `standard`: 8~12회)]
+- [모드 A: `RESEARCH_MODE == research` (Pass 1: 유효 합계 18~24회)]
   · Phase 0 — 모호성 고정: 환경(OS·런타임·버전)·핵심 제약·성공 기준 2~3줄 고정.
   · Phase 1 — 다축 병렬 탐색(최소 검색 5회 + 성공 원문 열람 8페이지):
     (축 1 · 뼈) 공식 기술 문서·API 레퍼런스·릴리스 노트·공식 소스/설정 스키마
@@ -40,7 +40,7 @@ Gmail 받은편지함에 **발신자(From)가 내 본인 Gmail 주소**이고, �
     4) 제조사 홍보 블로그·보도자료만 존재하는 주장은 제3자 검증 탐색 후 독립 근거 없으면 `[벤더주장]`으로 격하
   · Phase 3 — 비중복 고밀도 합성(프로토콜/커널/런타임 근본 메커니즘 + 조건부 분기 + 복붙 실행 스니펫).
 
-- [모드 B: `RESEARCH_MODE == reason` (`deep`/`ultra` Pass 1: 유효 합계 14~22회, `standard`: 8~12회)]
+- [모드 B: `RESEARCH_MODE == reason` (Pass 1: 유효 합계 14~22회)]
   · Phase 0 — 모호성 고정(`SPEC_CONTRACT` 2~3줄).
   · Phase 1 — 정밀 근거 확보(최소 7회: 공식 제약 + 선행 장애/실패 사례 원문).
   · Phase 2 — 상호 배타적 대안 최소 3개 전개·트레이드오프 정면 비교 + 공유 장애점(SPOF)이 0인 플랜 B 분리.

@@ -8,7 +8,7 @@
 
 ---
 
-## 1. 왜 v2에서 코딩·컴퓨터 전문화 + 2-Pass(`--depth ultra`)로 진화했는가?
+## 1. 왜 v2에서 코딩·컴퓨터 전문화 + 2-Pass(고정)로 진화했는가?
 
 ### 실증적으로 확인된 단일 호출의 한계
 1. **조기 만족 편향 (Premature Satisfaction Bias)**: 상한만 두는 억제형 프롬프트는 6~8회 조회 후 1라운드 만에 종료되는 경향이 강했습니다. → **하한(Hard Floor) + 분리 Phase Gate + `AUDIT_*` 자기 강제 영수증**으로 해결.
@@ -18,9 +18,9 @@
 
 ---
 
-## 2. 원스톱 2-Pass (`--depth ultra`) 실행 흐름
+## 2. 원스톱 2-Pass (고정) 실행 흐름
 
-`web_research.py send --depth ultra --wait 960 --approved` 실행 시 로컬 Python 프로세스가 AI 토큰 소모 없이 아래 3단계를 자동 연결합니다:
+`web_research.py send --wait 960 --approved` 실행 시 로컬 Python 프로세스가 AI 토큰 소모 없이 아래 3단계를 자동 연결합니다:
 
 1. **Pass 1 (탐색·합성, 20~24회, <=4분)**:
    - Phase 0(환경·제약 고정) → Phase 1(공식 스펙 `뼈` + GitHub/커뮤니티 장애 `살` + Absence-First 반례 다축 탐색) → Phase 2(강제 Round 2 원문 대조) → 플랜 B(`Zero-Shared-SPOF`) + 로컬 5분 검증용 `Cheapest Kill-Test` 포함 초안 저장.

@@ -171,21 +171,21 @@ assert "## 미확인 / 출처 간 충돌" in full_sum, full_sum[-200:]
 fallback, fb_omitted = w._extract_summary("plain text " * 300)
 assert len(fallback) <= 2060 and "truncated" in fallback and fb_omitted == []
 
-# 6. v2 Canary check tests (PASS, backticked AUDIT_COUNTS, WARN, SKIP_STANDARD)
+# 6. v2 Canary check tests (PASS, backticked AUDIT_COUNTS, WARN; standard never skips canary)
 good_body = (
     "본문 " * 900
     + "\nhttps://a.example.com/1 https://b.example.com/2 https://c.example.com/3 https://d.example.com/4\n"
     + 'QUOTE:"exact five words from primary source"\n'
     + "`AUDIT_COUNTS`: R1_search=5, R1_read=8\n"
 )
-ok_c, msg_c = w._check_canary(good_body, depth="deep")
+ok_c, msg_c = w._check_canary(good_body)
 assert ok_c and msg_c.startswith("PASS(") and "quotes=1" in msg_c
 
 ok_bad, msg_bad = w._check_canary("too short", depth="ultra")
 assert (not ok_bad) and "short(" in msg_bad and "missing_AUDIT_COUNTS" in msg_bad
 
 ok_std, msg_std = w._check_canary("short", depth="standard")
-assert ok_std and msg_std == "SKIP_STANDARD"
+assert (not ok_std) and "short(" in msg_std
 
 # 7. v2 Offline URL SSRF filter & HTTP status classification tests (zero network calls)
 audit_offline = w._verify_urls_http(
@@ -211,6 +211,8 @@ assert w._classify_http_error_code(429) == "restricted"
 # 8. v2 Mode anchors & Pass 2 prompt builder
 m_cnt, anchor_r = w._build_mode_anchor("research", "ultra", "2026-12-05")
 assert m_cnt == 18 and "Soft-Deadline Circuit Breaker" in anchor_r and "Zero-Shared-SPOF" in anchor_r
+m_std, anchor_std = w._build_mode_anchor("research", "standard", "2026-12-05")
+assert m_std == 18 and "ultra" in anchor_std
 p2_body = w._build_pass2_body(
     "20261205-111111-P2",
     "2026-12-05",

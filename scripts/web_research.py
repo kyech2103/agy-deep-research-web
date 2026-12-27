@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Single-Account, Stdlib-only, Coding-Specialized 1-Pass/2-Pass Research Bridge for Antigravity & Claude Code.
+"""Single-Account, Stdlib-only, Coding-Specialized 2-Pass Research Bridge for Antigravity & Claude Code.
 
 Triggers Gemini Web Gmail Monitor at low frequency, runs zero-token HTTP 404 &
-Canary mechanical audits, and optionally orchestrates a Discard-All Pass 2
-verification pass (--depth ultra) via Gmail Drafts IMAP.
+Canary mechanical audits, and always orchestrates a Discard-All Pass 2
+verification pass via Gmail Drafts IMAP.
 """
 
 import argparse
@@ -202,7 +202,7 @@ def check_and_record_rate_limit(
             if last_title:
                 lines.append(f"LAST_TITLE: {last_title}")
             if last_mode:
-                lines.append(f"LAST_MODE: {last_mode} ({last_depth or 'deep'})")
+                lines.append(f"LAST_MODE: {last_mode} ({last_depth or 'ultra'})")
             lines.append(
                 f'HINT: 되감기·재시도로 동일 요청이 이미 발송된 경우 재발송하지 말고 '
                 f'`python "{Path(__file__)}" fetch --id {last_id} --wait 720`으로 회수하세요.'
@@ -210,10 +210,8 @@ def check_and_record_rate_limit(
         sys.exit("\n".join(lines))
     # Busy guard: the Gemini Gmail monitor handles one job at a time. An ultra job (Pass 1 + Pass 2)
     # keeps it busy ~10-14 min after the Pass 1 send; a mail arriving meanwhile is silently dropped.
-    busy_min = {"ultra": 14, "deep": 7}.get(usage.get("last_depth", ""), 0)
     last_id = usage.get("last_request_id", "")
-    if last_id.endswith("-P2"):
-        busy_min = 10  # last_ts is the Pass 2 send: one pass left (plus its single resend), not two
+    busy_min = 10 if last_id.endswith("-P2") else 14
     last_done = bool(last_id) and any((BASE_DIR / "reports").glob(f"{last_id}*.md"))
     if last_id and not last_done and elapsed_min < busy_min:
         wait_left = round(busy_min - elapsed_min, 1)
@@ -952,10 +950,8 @@ def _rigor_line(r: dict) -> str:
     )
 
 
-def _check_canary(markdown_text: str, depth: str = "deep") -> tuple[bool, str]:
+def _check_canary(markdown_text: str, depth: str = "ultra") -> tuple[bool, str]:
     """Zero-token Flash-Lite silent downgrade canary check on fetched report."""
-    if depth == "standard":
-        return True, "SKIP_STANDARD"
     text = (markdown_text or "").strip()
     issues: list[str] = []
     if len(text) < 2200:
@@ -991,13 +987,7 @@ def _send_smtp_message(cfg: dict[str, str], subject: str, full_body: str) -> Non
 
 def _build_general_anchor(mode: str, depth: str, as_of_date: str) -> tuple[int, str]:
     """Anchors for non-coding topics (reference/landscape/service-structure/everyday research)."""
-    if depth == "standard":
-        return (
-            8,
-            f"[실행 앵커 — general / {mode} / standard (일반·레퍼런스 조사 · 기준일: {as_of_date})]\n"
-            f"1. 빠른 교차검증 모드: 유효 검색·원문 열람 8~12회(1라운드 허용, 4분 Soft-Deadline), 핵심 사실·수치·날짜는 1차 원문 확인.\n"
-            f"2. Verbatim Quote(5단어+ 원문 인용 `QUOTE:\"...\"`) + 출처 분류 엄수 및 말미 '## 검증 메타데이터' 3줄 필수 기록.\n",
-        )
+    depth = "ultra"
     if mode == "reason":
         return (
             14,
@@ -1019,15 +1009,9 @@ def _build_general_anchor(mode: str, depth: str, as_of_date: str) -> tuple[int, 
 
 
 def _build_mode_anchor(mode: str, depth: str, as_of_date: str, domain: str = "tech") -> tuple[int, str]:
+    depth = "ultra"
     if domain == "general":
         return _build_general_anchor(mode, depth, as_of_date)
-    if depth == "standard":
-        return (
-            8,
-            f"[실행 앵커 — {mode} / standard (코딩·컴퓨터 특화 · 기준일: {as_of_date})]\n"
-            f"1. 빠른 교차검증 모드: 유효 검색·원문 열람 8~12회(1라운드 허용, 4분 Soft-Deadline), 핵심 설정 키·CLI 플래그·버전은 1차 원문 확인.\n"
-            f"2. Verbatim Quote(5단어+ 원문 인용 `QUOTE:\"...\"`) + 5단계 출처 분류 엄수 및 말미 '## 검증 메타데이터' 3줄 필수 기록.\n",
-        )
     if mode == "reason":
         return (
             14,
@@ -1228,7 +1212,7 @@ def _print_fetched_report(
     full_text: str,
     fetch_meta: dict[str, str],
     show_full: bool,
-    depth: str = "deep",
+    depth: str = "ultra",
     url_audit: dict | None = None,
     status: str = "READY",
 ) -> None:
@@ -1262,7 +1246,7 @@ def _print_fetched_report(
 
     if _quote_line(url_audit.get("quotes")):
         print(_quote_line(url_audit["quotes"]))
-    rigor = _audit_rigor(full_text) if depth != "standard" else None
+    rigor = _audit_rigor(full_text)
     if rigor:
         print(_rigor_line(rigor))
 
@@ -1352,11 +1336,15 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             f"[ERROR] 질문 본문이 너무 깁니다({len(body)}자). {MAX_BODY_CHARS}자 이내로 핵심만 요약하세요."
         )
 
-    cache_key = _cache_key(body, args.domain, args.mode, args.depth)
-    cached = None if args.fresh else _cached_report(cache_key, cfg, args.depth)
+    raw_depth = getattr(args, "depth", "ultra")
+    if raw_depth != "ultra":
+        print(f"[INFO] --depth {raw_depth}는 제거되어 ultra(2-Pass)로 실행합니다.", flush=True)
+    depth = "ultra"
+    cache_key = _cache_key(body, args.domain, args.mode, depth)
+    cached = None if args.fresh else _cached_report(cache_key, cfg, depth)
     if cached:
         print(f"CACHE: HIT ({cached[0]}, 24시간 내 같은 질문 — 새로 조사하려면 --fresh)")
-        _print_fetched_report(cached[1], _read_report(cached[1]), {}, show_full=False, depth=args.depth)
+        _print_fetched_report(cached[1], _read_report(cached[1]), {}, show_full=False, depth=depth)
         return
 
     with acquire_send_lock():
@@ -1367,7 +1355,6 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
         clean_title = args.title.strip()[:60]
         subject = f"[AGY-RESEARCH] {req_id} | {clean_title}"
         backend = cfg.get("RESULT_BACKEND", "gmail_draft").lower()
-        depth = args.depth
         mode = args.mode
         domain = args.domain
         min_lookups, mode_anchor = _build_mode_anchor(mode, depth, as_of_date, domain)
@@ -1386,7 +1373,7 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             f"---\n"
             f"{mode_anchor}"
             f"{QUOTE_RULE}"
-            f"{RIGOR_RULE if depth != 'standard' else ''}"
+            f"{RIGOR_RULE}"
             f"{CANDIDATE_RULE if domain == 'general' else ''}"
         )
 
@@ -1397,7 +1384,8 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             req_meta={"id": req_id, "title": clean_title, "mode": f"{domain}/{mode}", "depth": depth},
         )
 
-    one_stop_ultra = args.depth == "ultra" and args.wait > 0
+    wait_sec = max(getattr(args, "wait", 0), 0)
+    one_stop_ultra = wait_sec > 0
     _remember_request(cache_key, f"{req_id}-P2" if one_stop_ultra else req_id)
 
     def _resend() -> None:
@@ -1418,9 +1406,8 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
     print(f"DEPTH: {depth}")
     print(f"BACKEND: {backend}")
 
-    # One-stop 2-Pass orchestration when `--depth ultra` + `--wait > 0`
-    wait_sec = max(getattr(args, "wait", 0), 0)
-    if depth == "ultra" and wait_sec > 0:
+    # One-stop 2-Pass orchestration when `--wait > 0`
+    if wait_sec > 0:
         p1_wait = min(wait_sec, 660)
         p1_path = resolve_report_path(req_id, cfg)
         ok1, meta1, err1 = _poll_with_resend(req_id, cfg, p1_path, p1_wait, _resend)
@@ -1484,18 +1471,6 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
                 print(f"SYNC_WARNING: {err2}")
             print(f'PASS2_RESUME_HINT: python "{Path(__file__)}" fetch --id {req_id_p2} --wait 420')
             _print_fetched_report(p1_backup, p1_text, meta1, show_full=False, depth="ultra", url_audit=p1_url_audit)
-        return
-
-    if wait_sec > 0:
-        rep_path = resolve_report_path(req_id, cfg)
-        ok, meta, err = _poll_with_resend(req_id, cfg, rep_path, wait_sec, _resend)
-        if ok:
-            _print_fetched_report(rep_path, _read_report(rep_path), meta, show_full=False, depth=depth)
-        else:
-            print("STATUS: PENDING")
-            if err:
-                print(f"SYNC_WARNING: {err}")
-            print(f'RESUME_HINT: python "{Path(__file__)}" fetch --id {req_id} --wait 420')
         return
 
     print(
@@ -1781,22 +1756,17 @@ def main() -> None:
         default="tech",
         help="주제 영역: tech(기본, 코딩·컴퓨터·개발·인프라) 또는 general(일상·비즈니스·사이트/서비스 레퍼런스 등 비코딩 주제)",
     )
-    p_send.add_argument(
-        "--depth",
-        choices=["standard", "deep", "ultra"],
-        default="deep",
-        help="조사 강도: ultra(2-Pass 클린 반증·3티어 QA·404 대체, 5h 2회 조건 풀파워), deep(기본, 고밀도 1-Pass 18~24회), standard(빠른 교차검증)",
-    )
+    p_send.add_argument("--depth", default="ultra", help=argparse.SUPPRESS)
     p_send.add_argument(
         "--wait",
         type=int,
         default=0,
-        help="발송 후 자동 대기·회수 초(--depth ultra에서 지정 시 Pass 1->404검수->Pass 2까지 원스톱 자동 실행)",
+        help="발송 후 자동 대기·회수 초(지정 시 Pass 1->404검수->Pass 2까지 원스톱 자동 실행)",
     )
     p_send.add_argument(
         "--preview",
         action="store_true",
-        help="ultra 전용: Pass 1이 오면 Pass 2를 발송해 두고 Pass 1 요약을 먼저 출력(최종본은 fetch로 회수)",
+        help="Pass 1이 오면 Pass 2를 발송해 두고 Pass 1 요약을 먼저 출력(최종본은 fetch로 회수)",
     )
     p_send.add_argument("--fresh", action="store_true", help="24시간 내 같은 질문의 저장된 보고서를 쓰지 않고 새로 조사")
     p_send.add_argument("--approved", action="store_true", help="사용자의 명시적 발송 승인 확인")

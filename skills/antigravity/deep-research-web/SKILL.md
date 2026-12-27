@@ -16,9 +16,9 @@ description: 작업 중 필요한 심층 리서치를 제미나이 웹에 위임
 ## 2. 옵션
 - `--domain`: 지금 하는 작업이 아니라 **조사할 주제** 기준. 코드·OS·인프라·버그는 `tech`, 사이트·서비스·시장·정책·일상은 `general`.
 - `--mode`: 사실·스펙·사례 수집은 `research`, 대안 비교·원인 추론·의사결정은 `reason`.
-- `--depth`: `ultra`(권장, 조사 후 독립 반증, 약 6~8분) / `deep`(1회 고밀도, 약 3~4분) / `standard`(가벼운 확인).
-- `--preview`(ultra 전용): 1차 결과를 약 3~4분에 먼저 받는다. 바로 이어서 할 작업이 있을 때만 쓴다.
+- `--preview`: 1차 결과를 약 3~4분에 먼저 받는다. 바로 이어서 할 작업이 있을 때만 쓴다.
 - `--fresh`: 24시간 안에 같은 질문을 했어도 새로 조사한다. 기본은 저장된 보고서를 즉시 돌려준다(`CACHE: HIT`).
+- 모든 조사는 깊이 분기 없이 **2-Pass(`ultra`)**로 고정 실행된다(1차 조사 → 로컬 404·인용 검수 → 2차 독립 반증, 약 8~12분).
 
 ## 3. 발송 전에 저장된 조사 확인
 비슷한 주제를 조사한 적이 있을 수 있으면 먼저 검색한다(1초 이내, 발송 없음).
@@ -41,7 +41,7 @@ $dir = "<세션 scratch>"; New-Item -ItemType Directory -Force -Path $dir | Out-
 [System.IO.File]::WriteAllText($qf, @'
 <질문 본문>
 '@, [System.Text.UTF8Encoding]::new($false))
-python "$env:USERPROFILE\.agy_research\web_research.py" send --title "<짧은제목>" --body-file $qf --domain <tech|general> --mode <research|reason> --depth <ultra|deep> --wait 960 --approved
+python "$env:USERPROFILE\.agy_research\web_research.py" send --title "<짧은제목>" --body-file $qf --domain <tech|general> --mode <research|reason> --wait 960 --approved
 ```
 
 발송 주제와 옵션을 1줄로 알리고, 추가 도구 호출 없이 턴을 끝내고 완료 알림을 기다린다. 결과가 올 때까지 같은 주제를 `search_web`·`research` 서브에이전트·`ego-browser`로 중복 조사하거나 결론을 추측하지 않는다.
