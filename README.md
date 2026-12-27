@@ -1,4 +1,4 @@
-# AGY Deep Research Web (`agy-deep-research-web` v2.3)
+# AGY Deep Research Web (`agy-deep-research-web` v2.4)
 
 **무엇을 하나요?**
 1. Claude Code·Antigravity에서 코딩·개발 관련 조사가 필요할 때, 질문을 내 Gmail로 보내 Gemini(Gmail 모니터 예약 작업)가 웹을 조사하게 합니다.
@@ -44,6 +44,11 @@ v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩�
 - **자동 점검 결과 출력**: `fetch`나 `send --wait`가 끝나면 `CANARY`(결과가 부실한지)와 `URL_HEALTH`(링크 점검: 확인 수, 정상, 접근 제한, 404)를 함께 보여 줍니다.
 - **외부 패키지 없음**: Python 표준 라이브러리(`smtplib`, `imaplib`, `urllib`, `concurrent.futures`)만 씁니다.
 
+### v2.4 원스톱 요약 확장·인용/엄밀도 검증 보강
+- **요약에 답 전체 포함**: `DIGEST_MAX_CHARS`를 `8500`으로 확대하고 `결론`, `채택안/레퍼런스 지도/구현 패턴`, `플랜 B`, `Kill-Test`, `미확인/충돌`이 한 번에 반환되도록 조정했습니다(마지막 `미확인/충돌` 절이 잘리지 않음).
+- **인용·엄밀도 자동 검수(`QUOTE_CHECK` / `RIGOR_CHECK`)**, 로컬 보고서 검색(`search`), 24시간 캐시(`CACHE: HIT`), `--preview` 지원이 포함되었습니다.
+- **플레이스홀더 URL 필터링 보강**: `http://127.0.0.1*/**`, `https://{host}/a` 같은 경로 플레이스홀더는 걸러내고 `?$filter=active` 같은 정상 쿼리는 허용합니다.
+
 ### v2.3 새 버전 알림
 - 새 정식 버전이 나오면 하루 한 번 알려 주고, 명령 하나로 받습니다. 조사 방식은 v2.2와 같습니다. 자세한 내용은 [새 버전 알림](#새-버전-알림)에 있습니다.
 
@@ -66,7 +71,7 @@ v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩�
 
 ---
 
-## 아키텍처 흐름 (`v2.2`)
+## 아키텍처 흐름 (`v2.4`)
 
 ```mermaid
 %%{init: {'flowchart': {'wrappingWidth': 340, 'nodeSpacing': 24, 'rankSpacing': 30, 'padding': 8}}}%%
@@ -100,7 +105,7 @@ flowchart TD
         IN2 -->|"7. 실행"| P2
     end
 
-    OUT["최종 회수 · 요약 반환<br/>전문 로컬 저장 (.md) · 압축 요약만 전달<br/>Pass 2 실패 시 Pass 1 본으로 폴백"]:::local
+    OUT["최종 회수 · 원스톱 요약 반환<br/>결론 · 채택안/비교표 · 플랜 B · 확인 방법 · 미확인<br/>인용 대조(QUOTE_CHECK) · Pass 1 폴백"]:::local
 
     P1 -->|"4. 초안 저장"| DR1
     DEPTH -->|"아니오 (standard / deep)"| OUT
@@ -108,7 +113,7 @@ flowchart TD
     P2 -->|"8. 최종 초안 → IMAP"| OUT
 ```
 
-> 참고: `docs/architecture-diagram-ko.jpg`·`docs/architecture-diagram.jpg`는 v1(단일 패스·`tech` 전용) 시점의 구버전 참고 이미지이며, 최신 v2.2 흐름은 위 Mermaid 다이어그램을 기준으로 합니다.
+> 참고: `docs/architecture-diagram-ko.jpg`·`docs/architecture-diagram.jpg`는 v1(단일 패스·`tech` 전용) 시점의 구버전 참고 이미지이며, 최신 v2.4 흐름은 위 Mermaid 다이어그램을 기준으로 합니다.
 
 ---
 

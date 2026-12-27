@@ -107,12 +107,14 @@ x = 1
 r_sum, r_omit = w._extract_summary(research_report)
 assert "## 3줄 핵심 결론" in r_sum
 assert "## 플랜 B (Zero-Shared-SPOF 차선책)" in r_sum
-assert "## 3티어 독립 검증 리포트" in r_sum
+assert "x = 1" in r_sum  # the pattern to use is the answer: it must not need a second call
+assert "## 3티어 독립 검증 리포트" not in r_sum and any("3티어" in x for x in r_omit)  # already worked into the text
 assert "## 미확인 / 출처 간 충돌 / 벤더 주장 분리" in r_sum
-assert "## 1차 출처 URL" in r_sum
-assert "## 검증 메타데이터" in r_sum and "AUDIT_COUNTS" in r_sum
-assert "공식 상세" not in r_sum and "GitHub 이슈 상세" not in r_sum and "x = 1" not in r_sum
-assert len(r_omit) == 5
+# sources and audit data are indexed, not printed
+assert "## 1차 출처 URL" not in r_sum and any("1차 출처 URL" in x for x in r_omit)
+assert "AUDIT_COUNTS" not in r_sum and any("검증 메타데이터" in x for x in r_omit)
+assert "공식 상세" not in r_sum and "GitHub 이슈 상세" not in r_sum
+assert len(r_omit) == 7
 
 # 4. Reason-mode report summary extraction
 reason_report = """REQUEST_ID: 20261205-222222
@@ -150,8 +152,20 @@ def solve(): pass
 rs_sum, rs_omit = w._extract_summary(reason_report)
 assert "## 3줄 핵심 결론" in rs_sum
 assert "## 미확인 / 출처 간 충돌 / 벤더 주장 분리" in rs_sum
-assert "## 검증 메타데이터" in rs_sum
-assert "def solve" not in rs_sum and len(rs_omit) == 2
+assert "플랜 B" in rs_sum
+assert "def solve" in rs_sum and "확보된 핵심 근거" not in rs_sum and len(rs_omit) == 3, rs_omit
+assert w._lean("결론이다 (근거: E1, E3, E15 | 확신: 높음 | 뒤집힐 조건: 가격 인상)") == "결론이다 (확신: 높음 | 뒤집힐 조건: 가격 인상)"
+assert not any(w._is_public_http_host(u) for u in ("http://127.0.0.1*/**", "https://*.example.com/x", "https://{host}/a"))
+assert w._is_public_http_host("https://api.example.com/v1/items?$filter=active")
+full_report = (
+    "## 3줄 핵심 결론\n" + "가" * 2500
+    + "\n\n## 채택안 및 구현 패턴\n" + "나" * 3300
+    + "\n\n## 플랜 B\n" + "다" * 1100
+    + "\n\n## Kill-Test 확인 방법\n" + "라" * 1000
+    + "\n\n## 미확인 / 출처 간 충돌\n- 확인 필요 항목\n"
+)
+full_sum, _ = w._extract_summary(full_report)
+assert "## 미확인 / 출처 간 충돌" in full_sum, full_sum[-200:]
 
 # 5. Fallback when report has no standard headings
 fallback, fb_omitted = w._extract_summary("plain text " * 300)
@@ -209,18 +223,7 @@ p2_body = w._build_pass2_body(
 )
 assert "RESEARCH_DEPTH: ultra_pass2" in p2_body and "https://example.com/dead" in p2_body
 
-# 9. v2.2 --domain general anchors & Korean-path URL encoding guard
-_, gen_research = w._build_mode_anchor("research", "deep", "2026-12-21", domain="general")
-assert "general / research / deep" in gen_research and "레퍼런스 지도" in gen_research
-p2_gen = w._build_pass2_body(
-    "20261221-123456-P2", "2026-12-21", "gmail_draft", "research", "질문", "p1", {"dead": [], "checked": 0, "ok": 0, "restricted": 0}, "PASS",
-    domain="general",
-)
-assert "RESEARCH_DOMAIN: general" in p2_gen and "가장 싼 확인 방법" in p2_gen
-from urllib.parse import quote as _quote
-assert "%ED%95%9C%EA%B8%80" in _quote("https://example.com/한글", safe=":/?#[]@!$&'()*+,;=%~")
-
-# 10. Pass 2 settle-wait, single-retry & dedicated monitor dispatch tests (zero network calls)
+# 9. Pass 2 settle-wait & single-retry dispatch tests (zero network calls)
 sent_log, slept_log, poll_waits = [], [], []
 ok, _, _, tries = w._dispatch_and_poll_pass2(
     {}, "20261218-111111-P2", "[AGY-RESEARCH] 20261218-111111-P2 | T", "body", pathlib.Path("p2.md"), 750,
@@ -255,7 +258,7 @@ assert (not ok) and tries == 1 and len(sent_log3) == 1
 # Dedicated Pass 2 monitor skips settle wait and overrides To address
 sent_to4, slept4 = [], []
 ok, _, _, tries = w._dispatch_and_poll_pass2(
-    {"GMAIL_TRIGGER_TO": "u+research@gmail.com", "GMAIL_TRIGGER_TO_P2": "u+research-p2@gmail.com"},
+    {"GMAIL_TRIGGER_TO": "u+agy@gmail.com", "GMAIL_TRIGGER_TO_P2": "u+agy-p2@gmail.com"},
     "20261218-222222-P2",
     "[AGY-RESEARCH] 20261218-222222-P2 | T",
     "body",
@@ -267,6 +270,161 @@ ok, _, _, tries = w._dispatch_and_poll_pass2(
     poll_fn=lambda _id, _c, _p, _w, refresh=True: (True, {}, ""),
     sleep_fn=lambda s: slept4.append(s),
 )
-assert ok and tries == 1 and slept4 == [] and sent_to4 == ["u+research-p2@gmail.com"]
+assert ok and tries == 1 and slept4 == [] and sent_to4 == ["u+agy-p2@gmail.com"]
+
+# 10. v3: exact id match (a Pass 1 lookup must never return the Pass 2 draft)
+assert w._is_report_for("20260101-000000", "[AGY-REPORT] 20260101-000000")
+assert not w._is_report_for("20260101-000000", "[AGY-REPORT] 20260101-000000-P2", "REQUEST_ID: 20260101-000000-P2\n20260101-000000")
+assert w._is_report_for("20260101-000000", "무제", "REQUEST_ID: 20260101-000000\n본문")
+
+# 11. v3: lean text keeps claims and code, drops quotes and links
+lean = w._lean('- 상한은 60건이다 (`https://a.dev/x`) `QUOTE:"at most sixty requests per minute"`\n```\ncurl https://a.dev/run\n```\n- [문서](https://a.dev/doc) 참고')
+assert "상한은 60건이다" in lean and "[q]" in lean and "sixty" not in lean and "a.dev/x" not in lean
+assert "curl https://a.dev/run" in lean and "- 문서 참고" in lean
+
+# 12. v3: Pass 2 receives Pass 1 whole; when over budget, duplicated source quotes go first
+long_p1 = "## 본문\n" + "가" * 20000 + '\n## 1차 출처 URL\n- https://a.dev | QUOTE:"one two three four five"\n## 검증 메타데이터\n꼬리'
+assert w._fit_pass1(long_p1, 25000) == long_p1
+tight = w._fit_pass1(long_p1, len(long_p1) - 10)
+assert "꼬리" in tight and "QUOTE" not in tight and "https://a.dev" in tight
+assert len(w._fit_pass1(long_p1, 5000)) <= 5000
+assert "확인 안 된 수치" in w._weak_claims("- [미확인] 확인 안 된 수치라서 반드시 원문과 대조해야 하는 항목이다. 근거 링크를 찾지 못했다.")
+
+
+# 13. v3: polling (fake clock, fake mailbox)
+class FakeWatcher:
+    def __init__(self, script):
+        self.script, self.calls = script, 0
+
+    def find(self, _id, search_text=False):
+        if search_text:
+            return "", ""
+        item = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        if isinstance(item, Exception):
+            raise item
+        return item, ""
+
+
+import tempfile
+
+tmp = pathlib.Path(tempfile.mkdtemp())
+
+
+def poll(script, wait):
+    now = [0.0]
+    fw = FakeWatcher(script)
+    out = w._poll_drafts(fw, "20260101-000000", tmp / "r.md", wait, clock=lambda: now[0], sleep_fn=lambda s: now.__setitem__(0, now[0] + s))
+    return out, now[0]
+
+
+done = "REQUEST_ID: 20260101-000000\n본문\nAUDIT_COUNTS: 1"
+(ok, _, err), took = poll(["", "", done], 100)
+assert ok and err == "" and took == 2 * w.POLL_INTERVAL_SECONDS
+(ok, _, _), took = poll(["앞부분만", done], 100)  # half-written draft is not taken
+assert ok and "AUDIT_COUNTS" in (tmp / "r.md").read_text(encoding="utf-8") and took == w.POLL_INTERVAL_SECONDS
+(ok, _, _), took = poll(["메타데이터 없는 완성본"], 100)  # but a stable one is
+assert ok and took >= w.DRAFT_SETTLE_SECONDS
+(ok, _, err), _ = poll([OSError("net"), done], 100)  # network blip recovers
+assert ok and err == ""
+(ok, _, _), took = poll([""], 30)
+assert not ok and took == 30
+
+# 14. v3: Pass 1 is resent once when dropped, never on a mailbox error
+for first, resends in ((( False, {}, ""), 1), ((False, {}, "IMAP 조회 오류"), 0), ((True, {}, ""), 0)):
+    results, resent = [first, (True, {}, "")], []
+    assert w._poll_with_resend("x", {}, tmp, 540, lambda: resent.append(1), poll_fn=lambda *_a, **_k: results.pop(0))[0]
+    assert len(resent) == resends
+
+# 15. v3: local search ranks fuller matches first, skips sources, respects the budget
+(tmp / "a.md").write_text(
+    "## 결론\n- 부활 가격은 29 로벅스가 적당하다는 결론이다\n- 부활 기능만 언급하는 문장으로 순위가 낮다\n## 1차 출처 URL\n- 부활 가격 29 로벅스 출처 줄은 제외\n", encoding="utf-8")
+found, total = w._search_reports([tmp / "a.md"], "부활 가격", 2000)
+assert total == 2 and "29 로벅스가 적당" in found[0] and "L2" in found[0]
+assert w._search_reports([tmp / "a.md"], "없는단어", 2000) == ([], 0)
+assert len(w._search_reports([tmp / "a.md"], "부활 가격", 60)[0]) == 1
+
+# 16. Quote verification against page text (zero network calls)
+_pad = "filler paragraph about unrelated configuration " * 60
+_A = w._compact("Holds can last up to 30 days for new sellers. The API waits for retry-after and then retries once. " + _pad)
+_B = w._compact("Regional prices will never be discounted by more than 70% of the default price. " + _pad)
+_pg = {"https://a.dev/x": _A, "https://b.dev/y": _B, "https://wall.dev/z": w._compact("please verify you are human " * 100)}
+_rep = "\n".join([
+    '- 정상 `QUOTE:"Holds can last up to 30 days for new sellers."` (https://a.dev/x)',
+    '- 숫자 변조 `QUOTE:"Holds can last up to 90 days for new sellers."` (https://a.dev/x)',
+    '- 출처 오기 `QUOTE:"Regional prices will never be discounted by more than 70%"` (https://a.dev/x)',
+    '- 봇 차단 `QUOTE:"Quarterly revenue increased across regions"` (https://wall.dev/z)',
+    '- 문구 변형 `QUOTE:"The API retries once and waits for retry-after"` (https://a.dev/x)',
+    "",
+    '- 출처 없음 `QUOTE:"An entirely unsupported sentence without any link"`',
+])
+_q = w._audit_quotes(_rep, _pg)
+assert (_q["total"], _q["ok"], _q["unchecked"]) == (6, 1, 1), _q
+assert "90 days" in _q["missing"][0][0] and len(_q["missing"]) == 1
+assert _q["moved"][0][1] == "https://b.dev/y" and len(_q["altered"]) == 1 and len(_q["unsourced"]) == 1
+_m = w._annotate_quotes(_rep, _q)
+assert w._annotate_quotes(_m, _q) == _m and len(_m.splitlines()) == len(_rep.splitlines())
+_l = w._lean(_m)
+assert _l.count("[q!]") == 1 and "[q!]" in _l.splitlines()[1] and "출처정정" not in _l and "인용변형" not in _l
+_p2 = w._build_pass2_body("i-P2", "2026-12-23", "gmail_draft", "research", "q", _m, {"dead": [], "quotes": _q}, "PASS")
+assert '[페이지에 없음] "Holds can last up to 90 days' in _p2 and "[URL 없음]" in _p2 and w.QUOTE_RULE in _p2
+
+class _Resp:
+    def __init__(self, body): self.headers, self._b = {"Content-Type": "text/html; charset=utf-8"}, body.encode("utf-8")
+    def read1(self, n): out, self._b = self._b[:n], self._b[n:]; return out
+
+assert w._read_page(_Resp("<script>window.PP={productName:'RECAPTCHA_CHALLENGE_PAGE_UI'}</script>" + "x " * 3000)) == ""
+assert "holdscanlastupto30days" in w._read_page(_Resp("<p>Holds can <a href='#'>last</a> up&nbsp;to 30&#32;days</p>"))
+
+# 17. Candidate-discovery rule reaches general questions only
+_args = ("i-P2", "2026-12-23", "gmail_draft", "research", "q", "report", {"dead": []}, "PASS")
+assert w.CANDIDATE_RULE in w._build_pass2_body(*_args, domain="general")
+assert w.CANDIDATE_RULE not in w._build_pass2_body(*_args, domain="tech")
+assert "3개 업종" in w.CANDIDATE_RULE and "[제외] 조건" in w.CANDIDATE_RULE and w.CANDIDATE_RULE.endswith("\n")
+
+# 18. Pass 1 evidence missing from the final report is appended once, without dead links or failed quotes
+_p1 = "\n".join([
+    '- [E1] Kept fact about pricing tiers https://a.dev/x QUOTE:"alpha beta gamma delta epsilon"',
+    '- [E2] Lost fact about refund limits https://b.dev/y QUOTE:"one two three four five six"',
+    '- [E3] Dead page with an old limit https://dead.dev/z QUOTE:"seven eight nine ten eleven"',
+    '- [E4] Failed quote on a live page https://c.dev/w QUOTE:"this was never written there" [인용불일치]',
+])
+_v = lambda t: {"dead": [("https://dead.dev/z", "404")], "quotes": None}
+_c = w._carry_over(_p1, "## 결론\n본문 https://www.a.dev/x/", _v)
+assert "[P1-E2]" in _c and "b.dev/y" in _c and "dead.dev" not in _c and "c.dev" not in _c and _c.count("a.dev") == 1
+assert w._carry_over(_p1, _c, _v) == _c
+_c = w._carry_over("- Two pages, one of them gone https://dead.dev/z https://e.dev/live", "본문", _v)
+assert "e.dev/live" in _c and "dead.dev" not in _c
+assert w._carry_over(_p1, _p1, _v) == _p1
+
+# 19. Scope / target / reasoning audit
+_good = """## 3줄 핵심 결론
+1. 요금은 월 $20이고 한국에서도 결제할 수 있으므로 지금 가입하는 것이 가장 낫다 (근거: E1, E2 | 확신: 높음 | 뒤집힐 조건: 가격 인상)
+## 조사 범위와 대상
+| Q | 확인할 것 | 정확한 대상 | 근거 번호 | 상태 |
+| --- | --- | --- | --- | --- |
+| Q1 | 가격 | A Pro, 한국, 2026-12 | E1 | 답함 |
+| Q2 | 환불 | A Pro, 한국, 2026-12 | E3 | 답함 |
+## 뼈
+- [E1] 월 $20 https://a.dev/p QUOTE:"The plan costs $20 per month"
+- **[E2]** 한국 지원
+  https://b.dev/k QUOTE:"Available in Korea and Japan today"
+- [E3] 환불 https://c.dev/r https://d.dev/r https://github.com/o1/r https://github.com/o2/r
+"""
+_r = w._audit_rigor(_good)
+assert (_r["owners"], _r["questions"], _r["open"], _r["traced"], _r["gaps"]) == (6, 2, 0, 1, []), _r
+_has = lambda text, word: any(word in g for g in w._audit_rigor(text)["gaps"])
+assert _has(_good.replace("E3 | 답함", "E3 | 못찾음"), "답을 다 찾지 못한 질문")
+assert _has(_good.replace("근거: E1, E2", "근거: E1, E9"), "E9 정의 없음")
+assert _has(_good.replace('per month"', 'per month" [인용불일치]'), "E1 인용 대조 실패")
+assert _has(_good.replace("근거: E1, E2", "근거: E1"), "출처가 한 곳 이하")
+assert _has(_good.replace("월 $20이고", "월 $35이고"), "$35")
+assert _has(_good.split("(근거")[0] + "\n" + _good.split("\n", 2)[2], "근거 번호가 없는 결론")
+assert not _has(_good.replace("지금 가입", "127.0.0.1에서 2026.01.15 이후 2회 지금 가입"), "수치")
+assert w._audit_rigor("")["gaps"]
+_old = w._audit_rigor(_good.replace("[E", "[X").replace("월 $20이고", "월 $35이고"))["gaps"]
+assert sum("근거 번호" in g for g in _old) == 1 and any("$35" in g for g in _old), _old
+_p2 = w._build_pass2_body("i-P2", "2026-12-23", "gmail_draft", "research", "q", _good.replace("E2 |", "E9 |"), {"dead": []}, "PASS")
+assert w.RIGOR_RULE in _p2 and "E9 정의 없음" in _p2
 
 print("OK")

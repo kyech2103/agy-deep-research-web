@@ -9,6 +9,7 @@ verification pass (--depth ultra) via Gmail Drafts IMAP.
 import argparse
 import datetime
 import email
+import hashlib
 import html
 import imaplib
 import ipaddress
@@ -42,9 +43,38 @@ MAX_BODY_CHARS = 8000
 MAX_PASS2_BODY_CHARS = 28000
 DEFAULT_MAX_WAIT_SECONDS = 1200
 RECENT_HISTORY_LIMIT = 5
-MAX_URLS_TO_VERIFY = 20
+MAX_URLS_TO_VERIFY = 60
 PASS2_SETTLE_SECONDS = 90
 PASS2_RETRY_AFTER_SECONDS = 360
+RESEND_GRACE_SECONDS = 300
+POLL_INTERVAL_SECONDS = 4
+SYNC_BACKEND_INTERVAL_SECONDS = 20
+DRAFT_SETTLE_SECONDS = 15
+CACHE_PATH = BASE_DIR / "cache.json"
+CACHE_TTL_HOURS = 24
+DIGEST_MAX_CHARS = 8500
+PAGE_READ_SECONDS = 10
+PAGE_MAX_BYTES = 4_000_000
+CANDIDATE_RULE = (
+    "[후보 발굴] 질문이 추천·비교·'비슷한 곳 찾기'이면: ① 기준 사례의 작동 방식(누가 돈을 내고 왜 보상하는지)을 한 줄로 정의하고, 이름이 비슷한 곳이 아니라 같은 방식의 서로 다른 유형을 3개 이상 찾아라"
+    "(예: 전문 플랫폼 / 기업이 직접 운영하는 모집 / 공고를 모아 주는 뉴스레터·카페). ② 대상 국가의 언어로 최소 3회 검색하라. "
+    "기준 사례의 업종에 갇히지 말고, 같은 방식으로 사람을 모으는 다른 업종의 기업·기관 직접 운영 모집도 3개 업종 이상 검색하라. ③ '글로벌 지원'을 특정 국가 지원으로 간주하지 말고, 그 국가가 명시된 원문이 없으면 `[미확인]`으로 적어라. ④ 기간제 모집은 직전 모집 시작일·마감일을 적어 다음 시기를 가늠하게 하라. ⑤ 순위에 넣기 전에 후보마다 질문의 [제외] 조건과 최소 조건(보상 수준 등)에 맞는지 원문으로 대조하고, 어긋나면 제외 목록으로, 확인 못 하면 순위 밖 `[미확인]`으로 보내라.\n"
+)
+QUOTE_RULE = (
+    "[인용 기계 대조] 로컬 엔진이 모든 `QUOTE:\"...\"`를 같은 줄 URL의 본문과 글자 단위로 대조해, 없으면 불일치로 표시한다. "
+    "원문을 그대로 복사한 연속 문장만 QUOTE에 넣고(번역·요약·합성 금지, 요약은 QUOTE 없이 서술), 그 문장을 실제로 읽은 페이지의 전체 URL을 QUOTE와 같은 줄에 적어라.\n"
+)
+RIGOR_RULE = (
+    "[품질 4기준 — 로컬 엔진이 최종본을 기계 검사해 빈틈을 표시한다]\n"
+    "① 대상 선정: 검색 전에 질문을 하위 질문 Q1~Qn(3~6개)으로 나누고, 질문마다 정확한 대상(정식 명칭·운영사, 버전·요금제, 국가·언어, 기간)을 고정하라. "
+    "이름만 비슷한 대상, 구버전, 다른 국가 자료는 근거에서 빼라. 질문의 전제 자체가 틀렸으면 그것부터 밝혀라.\n"
+    "② 조사 범위: Q마다 운영 주체가 다른 출처 2곳 이상, 전체 8곳 이상을 찾아라. 한 곳이 절반을 넘으면 다른 운영 주체를 더 찾고, 못 찾은 Q는 숨기지 말고 '못찾음'으로 적어라.\n"
+    "③ 추론: 근거 섹션의 사실 항목을 `[E1]`, `[E2]`… 번호로 시작하라(같은 항목에 URL과 QUOTE). 핵심 결론의 각 항목 끝에는 "
+    "`(근거: E1, E4 | 확신: 높음/중간/낮음 | 뒤집힐 조건: 한 구절)`을 붙여라. 근거에서 결론으로 이어지는 이유를 한 문장으로 쓰고, 근거보다 강하게 단정하지 마라.\n"
+    "④ 검증: 결론을 떠받치는 수치·날짜·정책은 운영 주체가 다른 출처 2곳으로 대조하라. 한 곳뿐이면 `[단일출처]`를 붙이고 확신을 '높음'으로 적지 마라. 출처끼리 다르면 양쪽 값을 모두 적어라.\n"
+    "필수 섹션에 더해 '3줄 핵심 결론' 바로 뒤에 `## 조사 범위와 대상` 표를 넣어라: `| Q | 확인할 것 | 정확한 대상 | 근거 번호 | 상태(답함/부분/못찾음) |`. "
+    "추천·비교 질문이면 표 아래에 제외한 후보와 사유를 한 줄씩 적어라.\n"
+)
 PLACEHOLDER_PASSWORDS = {
     "",
     "xxxx xxxx xxxx xxxx",
@@ -57,7 +87,7 @@ def load_env(path: Path) -> dict[str, str]:
     if not path.exists():
         sys.exit(f"[ERROR] .env 파일이 없습니다: {path}")
     cfg: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in _read_report(path).splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -182,6 +212,8 @@ def check_and_record_rate_limit(
     # keeps it busy ~10-14 min after the Pass 1 send; a mail arriving meanwhile is silently dropped.
     busy_min = {"ultra": 14, "deep": 7}.get(usage.get("last_depth", ""), 0)
     last_id = usage.get("last_request_id", "")
+    if last_id.endswith("-P2"):
+        busy_min = 10  # last_ts is the Pass 2 send: one pass left (plus its single resend), not two
     last_done = bool(last_id) and any((BASE_DIR / "reports").glob(f"{last_id}*.md"))
     if last_id and not last_done and elapsed_min < busy_min:
         wait_left = round(busy_min - elapsed_min, 1)
@@ -363,6 +395,85 @@ def _find_drafts_mailbox(imap: imaplib.IMAP4_SSL) -> str:
     return "[Gmail]/Drafts"
 
 
+def _is_report_for(req_id: str, subject: str, body: str = "") -> bool:
+    """Exact id match, so `<id>` never picks up the `<id>-P2` draft (or a Pass 2 body quoting Pass 1)."""
+    exact = re.compile(rf"(?<![\w-]){re.escape(req_id)}(?![\w-])")
+    first_line = body.lstrip().split("\n", 1)[0] if body else ""
+    return bool(exact.search(subject) or (first_line.startswith("REQUEST_ID") and exact.search(first_line)))
+
+
+def _report_complete(body: str) -> bool:
+    """The metadata block is the last thing the monitor writes, so its presence means a finished draft."""
+    return bool(re.search(r"AUDIT_COUNTS[`*]*\s*:", body, flags=re.I))
+
+
+class DraftWatcher:
+    """One IMAP session reused across polls. Gmail searches by subject server-side, so a miss costs a few
+    hundred bytes instead of downloading the 30 newest drafts in full."""
+
+    def __init__(self, cfg: dict[str, str]):
+        self.cfg = cfg
+        self.imap = None
+        self.box = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def close(self) -> None:
+        imap, self.imap = self.imap, None
+        if imap is not None:
+            try:
+                imap.logout()
+            except Exception:
+                pass
+
+    def _select(self) -> None:
+        if self.imap is None:
+            self.imap = imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=20)
+            self.imap.login(self.cfg["GMAIL_USER"], self.cfg["GMAIL_APP_PASSWORD"].replace(" ", ""))
+            self.box = _find_drafts_mailbox(self.imap)
+        # Re-selecting on every poll makes drafts that arrived since the last one searchable.
+        typ, _ = self.imap.select(f'"{self.box}"', readonly=True)
+        if typ != "OK":
+            raise imaplib.IMAP4.error(f"임시보관함 선택 실패: {self.box}")
+
+    def find(self, req_id: str, search_text: bool = False) -> tuple[str, str]:
+        """Return (clean body, Date header) of the newest report draft for req_id, or ("", "")."""
+        try:
+            self._select()
+            typ, data = self.imap.search(None, "TEXT" if search_text else "SUBJECT", f'"{req_id}"')
+            if typ != "OK" or not data or not data[0]:
+                return "", ""
+            for mid in reversed(data[0].split()):
+                typ, msg_data = self.imap.fetch(mid, "(RFC822)")
+                if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                    continue
+                msg = email.message_from_bytes(msg_data[0][1])
+                body = _clean_draft_body(_extract_email_text(msg))
+                if len(body) >= 40 and _is_report_for(req_id, _decode_mime_header(msg.get("Subject")), body):
+                    return body, msg.get("Date") or ""
+            return "", ""
+        except Exception:
+            self.close()  # reconnect on the next poll
+            raise
+
+
+def _read_report(path: Path) -> str:
+    """Older reports were saved with doubled CRs, which shifts every line number against what Read/grep show."""
+    return path.read_bytes().decode("utf-8", errors="replace").replace("\r\r\n", "\n").replace("\r\n", "\n")
+
+
+def _save_draft(req_id: str, report_path: Path, body: str, date_header: str, meta: dict[str, str] | None) -> None:
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(body.replace("\r\n", "\n") + "\n", encoding="utf-8", newline="\n")
+    timing = _format_timing(req_id, date_header)
+    if meta is not None and timing:
+        meta["timing"] = timing
+
+
 def fetch_from_gmail_draft(
     req_id: str,
     cfg: dict[str, str],
@@ -372,36 +483,12 @@ def fetch_from_gmail_draft(
     if not is_app_password_configured(cfg):
         return False, "GMAIL_APP_PASSWORD가 설정되지 않았습니다."
     try:
-        with imaplib.IMAP4_SSL("imap.gmail.com", 993, timeout=20) as imap:
-            imap.login(cfg["GMAIL_USER"], cfg["GMAIL_APP_PASSWORD"].replace(" ", ""))
-            drafts_box = _find_drafts_mailbox(imap)
-            typ, _ = imap.select(f'"{drafts_box}"', readonly=True)
-            if typ != "OK":
-                return False, f"임시보관함 선택 실패: {drafts_box}"
-            typ, data = imap.search(None, "ALL")
-            if typ != "OK" or not data or not data[0]:
-                return True, ""
-            msg_ids = data[0].split()[-30:]
-            for mid in reversed(msg_ids):
-                typ, msg_data = imap.fetch(mid, "(RFC822)")
-                if typ != "OK" or not msg_data or not msg_data[0]:
-                    continue
-                raw_bytes = msg_data[0][1]
-                if not isinstance(raw_bytes, (bytes, bytearray)):
-                    continue
-                msg = email.message_from_bytes(raw_bytes)
-                subj = _decode_mime_header(msg.get("Subject"))
-                body = _clean_draft_body(_extract_email_text(msg))
-                if req_id in subj or req_id in body:
-                    if not body or len(body) < 40:
-                        continue
-                    report_path.parent.mkdir(parents=True, exist_ok=True)
-                    report_path.write_text(body + "\n", encoding="utf-8")
-                    if meta is not None:
-                        timing = _format_timing(req_id, msg.get("Date"))
-                        if timing:
-                            meta["timing"] = timing
-                    return True, ""
+        with DraftWatcher(cfg) as watcher:
+            body, date_header = watcher.find(req_id)
+            if not body:
+                body, date_header = watcher.find(req_id, search_text=True)
+        if body:
+            _save_draft(req_id, report_path, body, date_header, meta)
         return True, ""
     except Exception as exc:
         return False, f"IMAP 조회 오류: {exc}"
@@ -513,7 +600,7 @@ def _is_public_http_host(url: str, resolve_dns: bool = False) -> bool:
     if parsed.scheme.lower() not in ("http", "https"):
         return False
     host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host or "..." in url:
+    if not host or "..." in url or any(c in (parsed.netloc + parsed.path) for c in "*{}$") or any(c in url for c in "*{}"):  # placeholders and route patterns, not sources
         return False
     if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal", ".localhost")):
         return False
@@ -567,8 +654,10 @@ def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) ->
     targets = unique[:max_urls]
     ok = 0
     restricted = 0
+    pages: dict[str, str] = {}
     dead: list[tuple[str, str]] = []
     opener = build_opener(_SafePublicRedirectHandler())
+    has_quotes = bool(QUOTE_RE.search(markdown_text or ""))
 
     def _probe(url: str) -> tuple[str, str]:
         if not _is_public_http_host(url, resolve_dns=True):
@@ -577,6 +666,11 @@ def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) ->
         try:
             with opener.open(req, timeout=8) as resp:
                 code = getattr(resp, "status", 200) or 200
+                if has_quotes and 200 <= code < 300:
+                    try:
+                        pages[url] = _read_page(resp)
+                    except Exception:
+                        pass  # The link itself works; its quotes simply stay unchecked.
                 return ("ok" if 200 <= code < 400 else "restricted", str(code))
         except HTTPError as e:
             return (_classify_http_error_code(e.code), str(e.code))
@@ -588,12 +682,15 @@ def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) ->
                 or "PRIVATE_IP_REDIRECT_BLOCKED" in reason_s
             ):
                 return ("restricted", "SSL_OR_BLOCKED")
-            return ("dead", f"ERR:{reason_s[:40]}")
+            if isinstance(e.reason, socket.gaierror):
+                return ("dead", "ERR:DNS")
+            return ("restricted", f"ERR:{reason_s[:40]}")
         except Exception as e:
-            return ("dead", f"ERR:{str(e)[:40]}")
+            # Timeouts and dropped connections say nothing about the page; calling them dead made Pass 2 replace live links.
+            return ("restricted", f"ERR:{str(e)[:40]}")
 
     if targets:
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=16) as pool:
             futs = {pool.submit(_probe, u): u for u in targets}
             for fut in as_completed(futs):
                 u = futs[fut]
@@ -611,7 +708,248 @@ def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) ->
         "ok": ok,
         "restricted": restricted,
         "dead": dead,
+        "quotes": _audit_quotes(markdown_text or "", pages),
     }
+
+
+QUOTE_RE = re.compile(r'QUOTE\s*:\s*[`*]*(?:"([^"\n]{12,})"|“([^”\n]{12,})”)`?')
+URL_RE = re.compile(r"https?://[^\s)>\]\"',;`|]+", re.I)
+BOT_WALL_RE = re.compile(
+    r"challengepageui|clientchallenge|justamoment|checkingyourbrowser|verif(?:y|ying)(?:that)?youare(?:a)?human|cfchallenge|areyouarobot"
+)
+QUOTE_BADGE_RE = re.compile(r" \[(?:인용불일치|인용변형|출처정정: [^\]\n]+)\]")
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text.lower())
+
+
+def _read_page(resp) -> str:
+    """Letters and digits only, so markup, spacing and punctuation cannot hide a real match. '' = not a text page."""
+    ctype = resp.headers.get("Content-Type", "")
+    if ctype and not re.search(r"text/|html|json|xml|javascript", ctype, re.I):
+        return ""
+    raw, stop_at = bytearray(), time.monotonic() + PAGE_READ_SECONDS
+    while len(raw) < PAGE_MAX_BYTES and time.monotonic() < stop_at:
+        chunk = resp.read1(65536)
+        if not chunk:
+            break
+        raw += chunk
+    else:
+        return ""  # Cut short: a missing quote would prove nothing.
+    declared = re.search(rb"charset=[\"']?([\w-]+)", ctype.encode() + b" " + bytes(raw[:3000]), re.I)
+    try:
+        text = raw.decode(declared[1].decode() if declared else "utf-8", errors="replace")
+    except LookupError:
+        text = raw.decode("utf-8", errors="replace")
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
+    text = re.sub(r"\\[nrt]", " ", text)
+    tags = re.compile(r"<[^<>]{0,2000}>")
+    # Bot walls answer 200 with a challenge page; reading one as the article would fail genuine quotes.
+    if BOT_WALL_RE.search(_compact(text[:20000])):
+        return ""
+    # Second pass covers pages that ship their body as escaped HTML inside a script.
+    return _compact(html.unescape(tags.sub("", text))) + "|" + _compact(tags.sub("", html.unescape(html.unescape(text))))
+
+
+def _grade_quote(quote_text: str, page: str) -> str:
+    """ok | altered (reworded, same facts) | missing | unread (the page we got is not the article, e.g. a bot wall)."""
+    parts = [p for p in (_compact(html.unescape(x)) for x in re.split(r"\.\.\.|…", quote_text)) if len(p) >= 8]
+    if not parts:
+        return "unread"
+    if all(p in page for p in parts):
+        return "ok"
+    words = {_compact(x) for x in re.findall(r"\w{5,}", quote_text)}
+    hits = sum(x in page for x in words)
+    if len(words) >= 3 and not hits:
+        return "unread"
+    grams = [p[i : i + 12] for p in parts for i in range(0, max(1, len(p) - 11), 4)]
+    coverage = sum(g in page for g in grams) / len(grams)
+    # A changed number is never a harmless rewording.
+    if any(p[max(0, m.start() - 4) : m.end() + 4] not in page for p in parts for m in re.finditer(r"\d+", p)):
+        return "missing"
+    if coverage >= 0.7:
+        return "ok"
+    return "altered" if coverage >= 0.3 or (len(words) >= 4 and hits == len(words)) else "missing"
+
+
+def _audit_quotes(text: str, pages: dict[str, str]) -> dict:
+    """Zero-token check that each QUOTE is really on its cited page. `moved` = found on another page the report cites."""
+    res: dict = {"total": 0, "ok": 0, "moved": [], "altered": [], "missing": [], "unsourced": [], "unchecked": 0}
+    lines = text.splitlines()
+    urls_in = [[m.group().rstrip(".,;:") for m in URL_RE.finditer(line)] for line in lines]
+    for i, line in enumerate(lines):
+        for m in QUOTE_RE.finditer(line):
+            quote_text = m.group(1) or m.group(2)
+            cited = list(urls_in[i])
+            # No URL on the line: look in the same paragraph, first above, then below up to the next quote.
+            for step in (-1, 1):
+                j = i + step
+                while not cited and 0 <= j < len(lines) and abs(j - i) <= 3 and lines[j].strip() and lines[j][0] != "#":
+                    if step > 0 and QUOTE_RE.search(lines[j]):
+                        break
+                    cited = urls_in[j]
+                    j += step
+            res["total"] += 1
+            readable = [pages[u] for u in cited if len(pages.get(u, "")) >= 1500]
+            grades = [_grade_quote(quote_text, p) for p in readable]
+            if "ok" in grades:
+                res["ok"] += 1
+                continue
+            all_read = len(readable) == len(cited) and "unread" not in grades
+            exact = _compact(html.unescape(quote_text))
+            other = next((u for u, p in pages.items() if u not in cited and len(exact) >= 24 and exact in p), None)
+            if other and len(readable) == len(cited):
+                res["moved"].append((quote_text, other))
+            elif other:
+                res["ok"] += 1
+            elif not cited:
+                res["unsourced"].append(quote_text)
+            elif "altered" in grades:
+                res["altered"].append((quote_text, cited[0]))
+            elif all_read:
+                res["missing"].append((quote_text, cited[0]))
+            else:
+                res["unchecked"] += 1
+    return res
+
+
+def _annotate_quotes(text: str, quotes: dict | None) -> str:
+    """Put the verdict next to the quote itself, so nobody reads a failed quote as evidence. Line numbers stay the same."""
+    text = QUOTE_BADGE_RE.sub("", text)
+    if not quotes:
+        return text
+    badge = {q: " [인용불일치]" for q, _ in quotes["missing"]}
+    badge.update({q: " [인용변형]" for q, _ in quotes["altered"]})
+    badge.update({q: f" [출처정정: {u}]" for q, u in quotes["moved"]})
+    return QUOTE_RE.sub(lambda m: m.group(0) + badge.get(m.group(1) or m.group(2), ""), text)
+
+
+def _quote_line(quotes: dict | None) -> str:
+    if not quotes or not quotes["total"]:
+        return ""
+    return (
+        f"QUOTE_CHECK: total={quotes['total']}, ok={quotes['ok']}, moved={len(quotes['moved'])}, "
+        f"altered={len(quotes['altered'])}, missing={len(quotes['missing'])}, unsourced={len(quotes['unsourced'])}, unchecked={quotes['unchecked']}"
+    )
+
+
+CARRY_TITLE = "## Pass 1 보존 근거 (최종본에서 빠진 출처)"
+EVIDENCE_DEF_RE = re.compile(r"^[\s\-*|>]*(?:\d+[.)]\s*)?[*`]*\[E(\d+)\]")
+EVIDENCE_REF_RE = re.compile(r"근거[*`]*\s*[:：]([^|)\n]*)")
+# Money, rates and versions, plus counts of two digits or more. Dates and "2회" are written too many ways to compare.
+FIGURE_RE = re.compile(r"\$\s?\d[\d,.]*\d|\$\s?\d|\d[\d,]*(?:\.\d+)?\s?(?:%|만\s?원|원(?![가-힣])|달러|배(?![가-힣])|[KMGT]B)|\d[\d,]*\d(?:건|명|회)|(?<![\d.])\d{1,3}\.\d+\.\d+(?![\d.])")
+
+
+def _url_key(url: str) -> str:
+    return re.sub(r"^https?://(?:www\.)?", "", url.rstrip(".,;:*").split("#")[0], flags=re.I).rstrip("/").lower()
+
+
+def _source_owner(url: str) -> str:
+    """Who publishes the page. Two repositories of different GitHub owners are two sources."""
+    parts = _url_key(url).split("/")
+    return "/".join(parts[:2]) if parts[0] in {"github.com", "raw.githubusercontent.com"} else parts[0]
+
+
+def _carry_over(pass1_text: str, final_text: str, verify=_verify_urls_http) -> str:
+    """Append Pass 1 evidence whose page the final report no longer cites. Pass 2 used to drop about half of it silently.
+    Dead links and quotes that fail the page check stay out."""
+    if CARRY_TITLE in final_text:
+        return final_text
+    kept = {_url_key(u) for u in URL_RE.findall(final_text)}
+    rows: list[str] = []
+    for line in pass1_text.splitlines():
+        keys = {_url_key(u) for u in URL_RE.findall(line)}
+        if keys <= kept or QUOTE_BADGE_RE.search(line) or len(_lean(line)) < 15:
+            continue
+        kept |= keys
+        rows.append("- " + re.sub(r"\[E(\d+)\]", r"[P1-E\1]", line.strip().lstrip("-*0123456789. ").strip()))
+    if rows:
+        audit = verify("\n".join(rows))
+        dead = {_url_key(u) for u, _ in audit["dead"]}
+        rows = _annotate_quotes("\n".join(rows), audit.get("quotes")).splitlines()
+        rows = [r for r in rows if not QUOTE_BADGE_RE.search(r) and {_url_key(u) for u in URL_RE.findall(r)} - dead]
+        rows = [URL_RE.sub(lambda m: "(죽은 링크 제외)" if _url_key(m.group()) in dead else m.group(), r) for r in rows]
+    if not rows:
+        return final_text
+    note = "Pass 1이 인용했지만 Pass 2 최종본에 없는 출처입니다. 위 본문과 어긋나면 본문이 우선합니다."
+    return f"{final_text.rstrip()}\n\n{CARRY_TITLE}\n{note}\n" + "\n".join(rows) + "\n"
+
+
+def _audit_rigor(text: str) -> dict:
+    """Zero-token check of scope, target selection and reasoning. Expects quote badges to be in place already."""
+    text = text.split(CARRY_TITLE)[0]
+    sections = [s for s in _split_sections(text) if s["level"] == 2]
+    owners: dict[str, set[str]] = {}
+    for u in URL_RE.findall(text):
+        owners.setdefault(_source_owner(u), set()).add(_url_key(u))
+    pages = sum(len(v) for v in owners.values())
+    top = max(owners.items(), key=lambda kv: len(kv[1]), default=("", set()))
+    gaps: list[str] = []
+    if len(owners) < 5:
+        gaps.append(f"[범위] 출처 운영 주체가 {len(owners)}곳뿐이다")
+    elif len(top[1]) * 2 > pages:
+        gaps.append(f"[범위] 출처 {pages}개 중 {len(top[1])}개가 {top[0]} 한 곳에 몰려 있다")
+
+    plan = next((s for s in sections if "조사 범위" in s["title"]), None)
+    questions = [r for r in plan["text"].splitlines() if re.match(r"\s*\|[\s*`]*Q\d", r)] if plan else []
+    open_q = [r for r in questions if re.search(r"못\s?찾음|부분", r.rstrip(" |").rsplit("|", 1)[-1])]
+    if not questions:
+        gaps.append("[대상] '조사 범위와 대상' 표가 없어 무엇을 조사했는지 확인할 수 없다")
+    gaps += [f"[대상] 답을 다 찾지 못한 질문: {_lean(r).strip(' |')[:160]}" for r in open_q]
+
+    # An evidence entry runs from its [E#] line to the next entry, blank line or heading.
+    evidence: dict[str, str] = {}
+    current = None
+    for line in text.splitlines():
+        m = EVIDENCE_DEF_RE.match(line)
+        if m:
+            current = m.group(1)
+            evidence[current] = f"{evidence.get(current, '')}\n{line}"
+        elif not line.strip() or line.startswith("#"):
+            current = None
+        elif current:
+            evidence[current] += "\n" + line
+
+    concl = next((s for s in sections if DIGEST_PLAN[0][0].search(s["title"])), None)
+    claims = [c.strip() for c in concl["text"].splitlines()[1:] if len(c.strip()) >= 40] if concl else []
+    outside = [r for r in text.splitlines() if not concl or r not in concl["text"]]
+    backed = "\n".join(r for r in outside if URL_RE.search(r) or QUOTE_RE.search(r)) + "\n".join(evidence.values())
+    backed_numbers = set(re.findall(r"\d+(?:\.\d+)*", backed.replace(",", "")))
+    traced = 0
+    for claim in claims:
+        name = _lean(claim).lstrip("0123456789.-* ")[:70]
+        refs = [n for r in EVIDENCE_REF_RE.findall(claim) for n in re.findall(r"E(\d+)", r)]
+        unknown = [n for n in refs if n not in evidence]
+        failed = [n for n in refs if n in evidence and re.search(r"\[인용(?:불일치|변형)\]", evidence[n])]
+        if not evidence:
+            pass  # Reported once below; the figures are still checked.
+        elif not refs:
+            gaps.append(f"[추론] 근거 번호가 없는 결론: {name}")
+        elif unknown or failed:
+            what = [f"E{n} 정의 없음" for n in unknown] + [f"E{n} 인용 대조 실패" for n in failed]
+            gaps.append(f"[추론] 근거가 성립하지 않는 결론({', '.join(what)}): {name}")
+        else:
+            traced += 1
+            backing = {_source_owner(u) for n in refs for u in URL_RE.findall(evidence[n])}
+            if len(backing) < 2 and re.search(r"확신[*`]*\s*[:：]\s*[*`]*높음", claim):
+                gaps.append(f"[검증] 출처가 한 곳 이하인데 확신을 '높음'으로 적은 결론: {name}")
+        loose = [f for f in dict.fromkeys(FIGURE_RE.findall(claim)) if not set(re.findall(r"\d+(?:\.\d+)*", f.replace(",", ""))) <= backed_numbers]
+        if loose:
+            gaps.append(f"[검증] 출처 있는 줄에서 찾을 수 없는 수치 {', '.join(loose[:5])}: {name}")
+    if claims and not evidence:
+        gaps.append(f"[추론] 결론 {len(claims)}개 모두 근거 번호가 없어 어떤 사실에서 나왔는지 추적할 수 없다")
+    return {
+        "pages": pages, "owners": len(owners), "questions": len(questions), "open": len(open_q),
+        "claims": len(claims), "traced": traced, "gaps": gaps,
+    }
+
+
+def _rigor_line(r: dict) -> str:
+    return (
+        f"RIGOR_CHECK: sources={r['pages']}({r['owners']}곳), questions={r['questions'] - r['open']}/{r['questions']} 답함, "
+        f"conclusions={r['traced']}/{r['claims']} 근거연결, gaps={len(r['gaps'])}"
+    )
 
 
 def _check_canary(markdown_text: str, depth: str = "deep") -> tuple[bool, str]:
@@ -709,6 +1047,33 @@ def _build_mode_anchor(mode: str, depth: str, as_of_date: str, domain: str = "te
     )
 
 
+WEAK_TAG_RE = re.compile(r"\[(미확인|벤더주장|업체주장|실전/개별사례|실사용/개별사례)[^\]]*\]")
+
+
+def _weak_claims(report_text: str, limit: int = 10) -> str:
+    """Claims Pass 1 tagged as unverified, vendor-only or single-case: the best use of Pass 2 lookups."""
+    picked: list[tuple[int, str]] = []
+    for line in _lean(report_text).splitlines():
+        m = WEAK_TAG_RE.search(line)
+        text = line.strip(" -*|\t")
+        if m and len(text) > 40:
+            picked.append((0 if m.group(1) == "미확인" else 1, text[:220]))
+    picked.sort(key=lambda x: x[0])
+    return "\n".join(f"- {t}" for _, t in picked[:limit]) or "- 없음"
+
+
+def _fit_pass1(text: str, budget: int) -> str:
+    """Pass 1 in full when it fits; otherwise shed duplicated source quotes before cutting any findings."""
+    if len(text) <= budget:
+        return text
+    parts = re.split(r"(?m)^(?=## )", text)
+    text = "".join(re.sub(r'\s*[—|-]*\s*`?QUOTE:"[^"\n]*"`?(?: \[(?:인용불일치|인용변형|출처정정: [^\]\n]+)\])?', "", p) if p.startswith("## 1차 출처") else p for p in parts)
+    if len(text) <= budget:
+        return text
+    note = "\n... [Pass 1 일부 생략]"
+    return text[: budget - len(note)] + note
+
+
 def _build_pass2_body(
     req_id_p2: str,
     as_of_date: str,
@@ -723,6 +1088,7 @@ def _build_pass2_body(
     if domain == "general":
         item_b = "   (b) Pass 1의 모든 핵심 사실·수치·가격·정책·날짜·사이트/서비스 특징을 1차 원문(공식 페이지·도움말·원 게시글)으로 적대 반증하고, 틀린 부분은 직접 패치하라. 코드·CLI는 원 질문이 요구한 경우에만 검증하라.\n"
         item_c = "   (c) 주력 결론의 치명적 2차 함정 2건 이상을 추가로 파헤치고, 주력안과 공유 실패 요인이 없는 플랜 B + 사용자가 5분 안에 직접 확인할 `가장 싼 확인 방법`을 완성하라.\n"
+        item_c += f"   (d) 추천·비교 질문이면 신규 조회 중 최소 4회를 Pass 1이 빠뜨린 후보를 찾는 데 쓰고, 더 나은 후보는 순위에 넣어라. {CANDIDATE_RULE}"
         p2_url_hint = "살아있는 1차 공식/원 게시글 URL"
     else:
         item_b = "   (b) Pass 1 코드/스니펫의 모든 CLI 플래그·설정 키·환경변수·버전·API 헤더·OS(특히 Windows 11) 호환성을 1차 원문으로 적대 반증하고, 틀린 부분은 직접 패치하라.\n"
@@ -733,10 +1099,16 @@ def _build_pass2_body(
         if url_audit.get("dead")
         else "- 없음"
     )
-    truncated_p1 = pass1_text[:18000]
-    if len(pass1_text) > 18000:
-        truncated_p1 += "\n... [Pass 1 일부 생략]"
-    return (
+    weak_claims = _weak_claims(pass1_text)
+    quotes = url_audit.get("quotes") or {}
+    bad_quotes = "\n".join(
+        [f'- [페이지에 없음] "{q[:200]}" ← {u}' for q, u in quotes.get("missing", [])[:12]]
+        + [f'- [문구가 원문과 다름] "{q[:200]}" ← {u}' for q, u in quotes.get("altered", [])[:6]]
+        + [f'- [URL 없음] "{q[:140]}"' for q in quotes.get("unsourced", [])[:8]]
+    ) or "- 없음"
+    rigor = _audit_rigor(pass1_text)
+    rigor_gaps = "\n".join(f"- {g}" for g in rigor["gaps"][:12]) or "- 없음"
+    head = (
         f"REQUEST_ID: {req_id_p2}\n"
         f"AS_OF_DATE: {as_of_date}\n"
         f"DELIVERY_MODE: {backend}\n"
@@ -753,14 +1125,22 @@ def _build_pass2_body(
         f"{item_b}"
         f"{item_c}"
         f"3. [임의 삭제 금지 — 3티어 Triage QA 섹션 필수] Pass 1의 유효한 통찰을 문자 일치 편향으로 지우지 말고, 패치된 완결 보고서 본문 말미에 반드시 `## 3티어 독립 검증 리포트 (Pass 2 Triage QA)` 섹션을 추가해 `[CONTRADICTED_WITH_QUOTE]`(원문 5단어+ 인용+수정패치), `[FLAGGED_UNVERIFIED]`(미확인 배지 보존), `[SUPPORTED]`(통과 요약)을 기재하라.\n"
-        f"4. 첫 줄은 반드시 `REQUEST_ID: {req_id_p2}`로 시작하고, 임시보관함 제목은 `[AGY-REPORT] {req_id_p2}`로 저장하라.\n\n"
+        f"4. {QUOTE_RULE}"
+        f"{RIGOR_RULE}"
+        f"Pass 1의 `[E#]` 번호는 그대로 두고 새 근거는 이어지는 번호를 써라. Pass 1에서 확인된 출처를 분량 때문에 빼지 마라(이 요청에서 1차 출처 상한은 16개가 아니라 30개). 틀려서 뺀 출처는 Triage 섹션에 사유를 적어라.\n"
+        f"5. 첫 줄은 반드시 `REQUEST_ID: {req_id_p2}`로 시작하고, 임시보관함 제목은 `[AGY-REPORT] {req_id_p2}`로 저장하라.\n\n"
         f"### 원래 질문\n{orig_question[:2500]}\n\n"
         f"### Pass 1 로컬 기계 검수 결과 (AI 토큰 0%)\n"
         f"- CANARY: {canary_msg}\n"
         f"- URL_HEALTH: checked={url_audit.get('checked', 0)}, ok={url_audit.get('ok', 0)}, restricted={url_audit.get('restricted', 0)}, dead404={len(url_audit.get('dead', []))}\n"
         f"- DEAD_404_URLS (반드시 대체 또는 제거):\n{dead_lines}\n\n"
-        f"### Pass 1 보고서 원문\n{truncated_p1}\n"
+        f"### 인용 기계 대조 실패 (최우선 — 엔진이 인용 페이지 본문을 직접 열어 대조한 결과)\n"
+        f"각 항목의 원문을 다시 찾아 정확한 문장과 URL로 교체하라. 못 찾으면 QUOTE를 지우고 그 주장을 `[미확인]`으로 낮추며, 그 주장에 기댄 결론·표·권장안도 함께 고쳐라. 본문의 `[출처정정: URL]`은 엔진이 찾은 올바른 출처이니 그 URL로 바꿔 써라.\n{bad_quotes}\n\n"
+        f"### 품질 기계 검사 빈틈 (인용 실패 다음 순위 — 신규 조회로 메울 것)\n{rigor_gaps}\n\n"
+        f"### 우선 검증 대상 (Pass 1이 스스로 근거가 약하다고 표시한 주장 — 여기부터 1차 원문 대조)\n{weak_claims}\n\n"
+        f"### Pass 1 보고서 원문\n"
     )
+    return head + _fit_pass1(pass1_text, MAX_PASS2_BODY_CHARS - len(head)) + "\n"
 
 
 def _poll_until_fetched(
@@ -770,22 +1150,77 @@ def _poll_until_fetched(
     max_wait_sec: int,
     refresh: bool = False,
 ) -> tuple[bool, dict[str, str], str]:
-    deadline = time.time() + max(0, max_wait_sec)
-    last_sync_err = ""
-    fetch_meta: dict[str, str] = {}
-    need_sync = refresh or not (report_path.exists() and report_path.stat().st_size > 0)
+    if not refresh and report_path.exists() and report_path.stat().st_size > 0:
+        return True, {}, ""
+    if cfg.get("RESULT_BACKEND", "gmail_draft").lower() == "gmail_draft":
+        if not is_app_password_configured(cfg):
+            return False, {}, "GMAIL_APP_PASSWORD가 설정되지 않았습니다."
+        with DraftWatcher(cfg) as watcher:
+            return _poll_drafts(watcher, req_id, report_path, max_wait_sec)
 
+    deadline = time.time() + max(0, max_wait_sec)
+    fetch_meta: dict[str, str] = {}
+    last_sync_err = ""
     while True:
-        if need_sync:
-            ok, err = sync_backend(cfg, req_id=req_id, report_path=report_path, meta=fetch_meta)
-            if not ok:
-                last_sync_err = err
+        ok, err = sync_backend(cfg, req_id=req_id, report_path=report_path, meta=fetch_meta)
+        last_sync_err = "" if ok else err
         if report_path.exists() and report_path.stat().st_size > 0:
             return True, fetch_meta, last_sync_err
         if time.time() >= deadline:
             return False, fetch_meta, last_sync_err
-        need_sync = True
-        time.sleep(20)
+        time.sleep(SYNC_BACKEND_INTERVAL_SECONDS)
+
+
+def _poll_drafts(
+    watcher,
+    req_id: str,
+    report_path: Path,
+    max_wait_sec: int,
+    clock=time.time,
+    sleep_fn=time.sleep,
+) -> tuple[bool, dict[str, str], str]:
+    deadline = clock() + max(0, max_wait_sec)
+    meta: dict[str, str] = {}
+    last_err = ""
+    seen_body, seen_at = "", 0.0
+    polls = 0
+    while True:
+        last_round = clock() >= deadline
+        delay = POLL_INTERVAL_SECONDS
+        try:
+            body, date_header = watcher.find(req_id)
+            # Drafts saved under an unexpected subject still carry the id in the body.
+            if not body and (last_round or polls % 15 == 14):
+                body, date_header = watcher.find(req_id, search_text=True)
+            last_err = ""
+            if body:
+                if body != seen_body:
+                    seen_body, seen_at = body, clock()
+                # A draft without its closing metadata may still be growing: wait until it stops changing.
+                if last_round or _report_complete(body) or clock() - seen_at >= DRAFT_SETTLE_SECONDS:
+                    _save_draft(req_id, report_path, body, date_header, meta)
+                    return True, meta, ""
+        except Exception as exc:
+            last_err = f"IMAP 조회 오류: {exc}"
+            delay = SYNC_BACKEND_INTERVAL_SECONDS
+        if last_round:
+            return False, meta, last_err
+        polls += 1
+        sleep_fn(min(delay, max(0.0, deadline - clock())))
+
+
+def _poll_with_resend(req_id, cfg, report_path, wait_sec, resend_fn, poll_fn=_poll_until_fetched):
+    """Pass 1 wait. The monitor sometimes drops a mail silently, so resend once instead of waiting it out."""
+    if wait_sec <= PASS2_RETRY_AFTER_SECONDS:
+        return poll_fn(req_id, cfg, report_path, wait_sec, refresh=True)
+    result = poll_fn(req_id, cfg, report_path, PASS2_RETRY_AFTER_SECONDS, refresh=True)
+    # An IMAP error means we could not look, not that the mail was dropped.
+    if not result[0] and not result[2]:
+        resend_fn()
+    if result[0]:
+        return result
+    remaining = max(wait_sec - PASS2_RETRY_AFTER_SECONDS, RESEND_GRACE_SECONDS)
+    return poll_fn(req_id, cfg, report_path, remaining, refresh=True)
 
 
 def _print_fetched_report(
@@ -795,12 +1230,25 @@ def _print_fetched_report(
     show_full: bool,
     depth: str = "deep",
     url_audit: dict | None = None,
+    status: str = "READY",
 ) -> None:
+    fresh = report_path.exists() and time.time() - report_path.stat().st_mtime < 86400
+    pass1_path = report_path.with_name(f"{report_path.stem.removesuffix('-P2')}_pass1.md")
+    if fresh and report_path.stem.endswith("-P2") and pass1_path.exists():
+        carried = _carry_over(_read_report(pass1_path), full_text)
+        if carried != full_text:
+            report_path.write_text(carried, encoding="utf-8", newline="\n")
+            full_text, url_audit = carried, None
     if url_audit is None:
         url_audit = _verify_urls_http(full_text)
     canary_ok, canary_msg = _check_canary(full_text, depth=depth)
+    marked = _annotate_quotes(full_text, url_audit.get("quotes"))
+    # Old reports are only marked on screen: their pages may have changed since they were written.
+    if marked != full_text and fresh:
+        report_path.write_text(marked, encoding="utf-8", newline="\n")
+    full_text = marked
 
-    print("STATUS: READY")
+    print(f"STATUS: {status}")
     print(f"PATH: {report_path}")
     if fetch_meta.get("timing"):
         print(f"TIMING: {fetch_meta['timing']}")
@@ -812,6 +1260,12 @@ def _print_fetched_report(
     if url_audit["dead"]:
         print("DEAD_404_URLS: " + " | ".join(f"[{c}] {u}" for u, c in url_audit["dead"][:6]))
 
+    if _quote_line(url_audit.get("quotes")):
+        print(_quote_line(url_audit["quotes"]))
+    rigor = _audit_rigor(full_text) if depth != "standard" else None
+    if rigor:
+        print(_rigor_line(rigor))
+
     if show_full:
         print("OUTPUT_MODE: full")
         print("----- REPORT START -----")
@@ -820,13 +1274,16 @@ def _print_fetched_report(
     else:
         summary_text, omitted = _extract_summary(full_text)
         print(f"OUTPUT_MODE: summary (full={len(full_text)} chars, summary={len(summary_text)} chars)")
-        if omitted:
-            print("OMITTED_SECTIONS: " + " | ".join(omitted))
         print("----- SUMMARY START -----")
         print(summary_text)
         print("----- SUMMARY END -----")
+        if "[q!]" in summary_text:
+            print("주의: [q!]가 붙은 주장은 인용문을 해당 페이지에서 찾지 못했습니다. 근거로 쓰지 말고 직접 확인하세요.")
+        if rigor and rigor["gaps"]:
+            print("GAPS (이 부분은 확정된 사실처럼 쓰지 말 것):\n" + "\n".join(f"- {g}" for g in rigor["gaps"][:6]))
         if omitted:
-            print(f"NOTE: 표·코드 스니펫 등 상세 내용이 필요할 때만 {report_path}의 해당 줄 범위를 읽거나 `--full`을 사용하세요.")
+            print("SECTIONS (번호 | 줄 | 압축 글자수):\n" + "\n".join(omitted))
+            print(f'MORE: 필요한 절만 python "{Path(__file__)}" fetch --id {report_path.stem} --section 번호[,번호] (원문 인용·URL까지 필요하면 PATH의 해당 줄을 읽기)')
 
 
 def _dispatch_and_poll_pass2(
@@ -887,13 +1344,20 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
     body_path = Path(args.body_file)
     if not body_path.exists():
         sys.exit(f"[ERROR] 질문 파일이 없습니다: {body_path}")
-    body = body_path.read_text(encoding="utf-8").strip()
+    body = _read_report(body_path).strip()
     if not body:
         sys.exit("[ERROR] 질문 파일이 비어 있습니다.")
     if len(body) > MAX_BODY_CHARS:
         sys.exit(
             f"[ERROR] 질문 본문이 너무 깁니다({len(body)}자). {MAX_BODY_CHARS}자 이내로 핵심만 요약하세요."
         )
+
+    cache_key = _cache_key(body, args.domain, args.mode, args.depth)
+    cached = None if args.fresh else _cached_report(cache_key, cfg, args.depth)
+    if cached:
+        print(f"CACHE: HIT ({cached[0]}, 24시간 내 같은 질문 — 새로 조사하려면 --fresh)")
+        _print_fetched_report(cached[1], _read_report(cached[1]), {}, show_full=False, depth=args.depth)
+        return
 
     with acquire_send_lock():
         check_and_record_rate_limit(cfg, dry_run=True)
@@ -921,6 +1385,9 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             f"{body}\n\n"
             f"---\n"
             f"{mode_anchor}"
+            f"{QUOTE_RULE}"
+            f"{RIGOR_RULE if depth != 'standard' else ''}"
+            f"{CANDIDATE_RULE if domain == 'general' else ''}"
         )
 
         _send_smtp_message(cfg, subject, full_body)
@@ -929,6 +1396,20 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             dry_run=False,
             req_meta={"id": req_id, "title": clean_title, "mode": f"{domain}/{mode}", "depth": depth},
         )
+
+    one_stop_ultra = args.depth == "ultra" and args.wait > 0
+    _remember_request(cache_key, f"{req_id}-P2" if one_stop_ultra else req_id)
+
+    def _resend() -> None:
+        usage = load_usage()
+        if int(usage.get("count", 0)) >= int(cfg.get("DAILY_LIMIT", "20")):
+            print("RESEND_SKIPPED: 일일 상한 도달", flush=True)
+            return
+        _send_smtp_message(cfg, f"{subject} (retry)", full_body)
+        usage["count"] = int(usage.get("count", 0)) + 1
+        usage["last_ts"] = time.time()
+        save_usage(usage)
+        print(f"PASS1_RETRY_SENT: {req_id} ({PASS2_RETRY_AFTER_SECONDS}s 동안 초안 없음)", flush=True)
 
     print("STATUS: SENT")
     print(f"REQUEST_ID: {req_id}")
@@ -942,7 +1423,7 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
     if depth == "ultra" and wait_sec > 0:
         p1_wait = min(wait_sec, 660)
         p1_path = resolve_report_path(req_id, cfg)
-        ok1, meta1, err1 = _poll_until_fetched(req_id, cfg, p1_path, p1_wait, refresh=True)
+        ok1, meta1, err1 = _poll_with_resend(req_id, cfg, p1_path, p1_wait, _resend)
         if not ok1:
             print("STATUS: PENDING_PASS1")
             if err1:
@@ -950,12 +1431,16 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             print(f'RESUME_HINT: Pass 1 회수 후 수동 확인: python "{Path(__file__)}" fetch --id {req_id} --wait 420')
             return
 
-        p1_text = p1_path.read_text(encoding="utf-8")
+        p1_text = _read_report(p1_path)
         p1_backup = p1_path.with_name(f"{req_id}_pass1.md")
         p1_backup.write_text(p1_text, encoding="utf-8")
         p1_url_audit = _verify_urls_http(p1_text)
+        p1_text = _annotate_quotes(p1_text, p1_url_audit.get("quotes"))
+        p1_backup.write_text(p1_text, encoding="utf-8", newline="\n")
         _, p1_canary_msg = _check_canary(p1_text, depth="ultra")
         print(f"PASS1_READY: {p1_backup} ({len(p1_text)} chars | {p1_canary_msg} | dead404={len(p1_url_audit['dead'])})")
+        if _quote_line(p1_url_audit.get("quotes")):
+            print(f"PASS1_{_quote_line(p1_url_audit['quotes'])}", flush=True)
 
         # Dispatch Pass 2 after settle wait (avoid colliding with Pass 1 wrap-up / monitor cooldown)
         req_id_p2 = f"{req_id}-P2"
@@ -976,12 +1461,22 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
             cfg.get("GMAIL_TRIGGER_TO_P2", "").strip()
             and cfg.get("GMAIL_TRIGGER_TO_P2", "").strip() != cfg.get("GMAIL_TRIGGER_TO", "").strip()
         )
+        if args.preview:
+            _dispatch_and_poll_pass2(
+                cfg, req_id_p2, subj_p2, body_p2, p2_path, 0, poll_fn=lambda *_a, **_k: (False, {}, "")
+            )
+            print("PREVIEW: 아래는 2차 검증 전 Pass 1 요약입니다. 최종본이 확정본이며 결론이 바뀔 수 있습니다.")
+            print(f'FINAL_HINT: python "{Path(__file__)}" fetch --id {req_id_p2} --wait 540')
+            _print_fetched_report(
+                p1_backup, p1_text, meta1, show_full=False, depth="ultra", url_audit=p1_url_audit, status="PREVIEW_P2_PENDING"
+            )
+            return
         p2_wait = max(360, wait_sec - 120 - (0 if has_p2_monitor else PASS2_SETTLE_SECONDS))
         ok2, meta2, err2, _attempts = _dispatch_and_poll_pass2(
             cfg, req_id_p2, subj_p2, body_p2, p2_path, p2_wait
         )
         if ok2:
-            p2_text = p2_path.read_text(encoding="utf-8")
+            p2_text = _read_report(p2_path)
             _print_fetched_report(p2_path, p2_text, meta2, show_full=False, depth="ultra")
         else:
             print("STATUS: PASS2_PENDING_FALLBACK_TO_PASS1")
@@ -993,9 +1488,9 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
 
     if wait_sec > 0:
         rep_path = resolve_report_path(req_id, cfg)
-        ok, meta, err = _poll_until_fetched(req_id, cfg, rep_path, wait_sec, refresh=True)
+        ok, meta, err = _poll_with_resend(req_id, cfg, rep_path, wait_sec, _resend)
         if ok:
-            _print_fetched_report(rep_path, rep_path.read_text(encoding="utf-8"), meta, show_full=False, depth=depth)
+            _print_fetched_report(rep_path, _read_report(rep_path), meta, show_full=False, depth=depth)
         else:
             print("STATUS: PENDING")
             if err:
@@ -1009,58 +1504,223 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
     )
 
 
-SUMMARY_HEADING_RE = re.compile(
-    r"(결론|요약|추천|플랜\s*B|차선책|Kill-Test|3티어|Triage|미확인|충돌|한계|출처|참고|검증\s*메타데이터|audit|summary|conclusion|unresolved|source|url)",
-    re.I,
-)
+# (heading pattern, max chars) in the order a reader needs them; sources and audit data stay in the file.
+# The recommended design or comparison table is the answer itself. Pass 2 corrections are already worked into the text.
+DIGEST_PLAN = [
+    (re.compile(r"결론|conclusion|summary|요약|추천", re.I), 2400),
+    (re.compile(r"채택|레퍼런스\s*지도|대표\s*사례|구현\s*패턴|스니펫", re.I), 3200),
+    (re.compile(r"플랜\s*B|차선책", re.I), 1000),
+    (re.compile(r"Kill-Test|확인 방법", re.I), 900),
+    (re.compile(r"미확인|충돌|한계|unresolved", re.I), 1000),
+]
+EVIDENCE_LIST_RE = re.compile(r"근거\s*[:：]\s*(?:\[?[EC]\d+\]?(?:\s*[~,/·-]\s*)?)+\s*\|\s*")
+
+
+def _lean(text: str) -> str:
+    """Drop verbatim quotes and URLs (they stay in the saved report) but keep every claim. `[q]` marks a quoted claim.
+    Code blocks are left untouched."""
+    out: list[str] = []
+    in_code = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            out.append(line)
+            continue
+        if in_code:
+            out.append(line)
+            continue
+        bare = re.sub(r'`?QUOTE\s*:\s*(?:"[^"\n]*"|“[^”\n]*”)`?', "[q]", line)
+        bare = QUOTE_BADGE_RE.sub("", bare.replace("[q] [인용불일치]", "[q!]"))
+        bare = EVIDENCE_LIST_RE.sub("", bare)
+        bare = re.sub(r"\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", bare)
+        bare = re.sub(r"\(\s*`?https?://[^\s`)]+`?\s*\)|`https?://[^\s`]+`|<https?://[^\s>]+>", "", bare)
+        # One mark per run of quotes; a failed one wins over the good ones beside it.
+        bare = re.sub(r"(?:\[q!?\][\s,/·|]*){2,}", lambda m: "[q!] " if "[q!]" in m.group() else "[q] ", bare)
+        if bare != line:
+            if not re.sub(r"\[q!?\]|[\s\-*|:.,·—()0-9]", "", bare):
+                mark = "[q!]" if "[q!]" in bare else "[q]" if "[q]" in bare else ""
+                if mark and out and out[-1].strip() and not out[-1].rstrip().endswith((mark, "[q!]", "|", "```")):
+                    out[-1] = out[-1].rstrip().removesuffix(" [q]") + f" {mark}"
+                continue
+            bare = re.sub(r"(?<=\S) {2,}", " ", bare).rstrip()
+        if line.strip() in {"---", "***"} or (not bare.strip() and out and not out[-1].strip()):
+            continue
+        out.append(bare)
+    return "\n".join(out).strip()
+
+
+def _split_sections(report_text: str) -> list[dict]:
+    """`##`/`###` sections numbered in file order, ignoring headings inside code blocks."""
+    lines = report_text.splitlines()
+    heads: list[tuple[int, int, str]] = []
+    in_code = False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else re.match(r"(#{2,3}) +(.+)", line)
+        if m:
+            heads.append((i, len(m.group(1)), m.group(2).strip()))
+    sections = []
+    for n, (start, level, title) in enumerate(heads):
+        end = next((h[0] for h in heads[n + 1 :] if h[1] <= level), len(lines))
+        sections.append(
+            {"no": n + 1, "level": level, "title": title, "start": start + 1, "end": end, "text": "\n".join(lines[start:end])}
+        )
+    return sections
+
+
+def _clip(text: str, limit: int, start: int, end: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    cut = cut[: cut.rfind("\n")] if cut.rfind("\n") > limit // 2 else cut
+    if cut.count("```") % 2:
+        cut += "\n```"
+    return f"{cut.rstrip()}\n… [잘림: 전체는 L{start}-L{end}]"
 
 
 def _extract_summary(report_text: str) -> tuple[str, list[str]]:
-    """Extract compact decision-ready sections (conclusion, unresolved, sources)
-    plus line-range pointers for omitted sections to keep agent context lean."""
-    lines = report_text.splitlines()
-    sections: list[tuple[str, int, int, list[str]]] = []
-    preamble: list[str] = []
-    cur_heading: str | None = None
-    cur_start = 1
-    cur_lines: list[str] = []
+    """Decision-ready digest plus a numbered index of every section that was left out or cut."""
+    sections = _split_sections(report_text)
+    blocks: list[str] = []
+    shown: set[int] = set()
+    used = 0
+    if sections and not any(s["level"] == 2 and DIGEST_PLAN[0][0].search(s["title"]) for s in sections):
+        # No conclusion section: such reports put their TL;DR above the first heading.
+        lead_end = sections[0]["start"] - 1
+        lead = _clip(_lean("\n".join(report_text.splitlines()[:lead_end])), DIGEST_PLAN[0][1], 1, lead_end)
+        blocks.append(lead)
+        used = len(lead)
+    for pattern, limit in DIGEST_PLAN:
+        sec = next((s for s in sections if s["level"] == 2 and s["no"] not in shown and pattern.search(s["title"])), None)
+        if sec is None or DIGEST_MAX_CHARS - used < 200:
+            continue
+        # A Plan B or triage subsection answers the question better than the start of its parent.
+        subs = [s for s in sections if s["level"] == 3 and sec["start"] < s["start"] <= sec["end"]]
+        part = next((s for s in subs if s["no"] not in shown and pattern.search(s["title"])), sec)
+        if part is sec and shown & {s["no"] for s in subs}:
+            continue  # the parent of something already printed has nothing under this heading
+        text = _lean(part["text"])
+        block = _clip(text, min(limit, DIGEST_MAX_CHARS - used), part["start"], part["end"])
+        if part is sec and block == text:
+            shown.add(sec["no"])
+            shown.update(s["no"] for s in subs)
+        elif block == text:
+            shown.add(part["no"])
+        blocks.append(block)
+        used += len(block)
 
-    for idx, line in enumerate(lines, start=1):
-        if line.startswith("## "):
-            if cur_heading is not None:
-                sections.append((cur_heading, cur_start, idx - 1, cur_lines))
-            cur_heading = line.strip()
-            cur_start = idx
-            cur_lines = [line]
-        else:
-            if cur_heading is None:
-                if line.strip():
-                    preamble.append(line)
-            else:
-                cur_lines.append(line)
-    if cur_heading is not None:
-        sections.append((cur_heading, cur_start, len(lines), cur_lines))
-
-    kept_blocks: list[str] = []
-    omitted_index: list[str] = []
-    if preamble:
-        kept_blocks.append("\n".join(preamble))
-
-    matched_any = False
-    for heading, start_ln, end_ln, sec_lines in sections:
-        if SUMMARY_HEADING_RE.search(heading):
-            matched_any = True
-            kept_blocks.append("\n".join(sec_lines).strip())
-        else:
-            omitted_index.append(f"{heading} (L{start_ln}-L{end_ln})")
-
-    if not matched_any:
+    if not blocks:
         fallback = report_text.strip()
         if len(fallback) > 2000:
             fallback = fallback[:2000].rstrip() + "\n... [truncated — see full report PATH]"
-        return fallback, omitted_index
+        return fallback, [_index_line(s) for s in sections]
+    return "\n\n".join(blocks), [_index_line(s) for s in sections if s["no"] not in shown]
 
-    return "\n\n".join(b for b in kept_blocks if b), omitted_index
+
+def _index_line(sec: dict) -> str:
+    title = re.sub(r"[`*]", "", sec["title"])
+    title = title if len(title) <= 48 else title[:47] + "…"
+    return f"{'  ' if sec['level'] == 3 else ''}{sec['no']} {title} | L{sec['start']}-{sec['end']} | {len(_lean(sec['text']))}"
+
+
+def _print_sections(report_path: Path, wanted: str) -> None:
+    sections = _split_sections(_read_report(report_path))
+    try:
+        numbers = {int(x) for x in wanted.split(",") if x.strip()}
+    except ValueError:
+        sys.exit("[ERROR] --section은 SECTIONS 목록의 번호를 쉼표로 적으세요. 예: --section 3,7")
+    unknown = numbers - {s["no"] for s in sections}
+    if unknown or not numbers:
+        sys.exit(f"[ERROR] 없는 절 번호: {sorted(unknown)} (1-{len(sections)} 중에서 고르세요)")
+    printed_to = 0
+    for sec in sections:
+        if sec["no"] in numbers and sec["start"] > printed_to:  # skip a subsection its parent already printed
+            print(f"[{sec['no']} | L{sec['start']}-L{sec['end']}]\n{_lean(sec['text'])}\n")
+            printed_to = sec["end"]
+
+
+def _search_reports(paths: list[Path], query: str, max_chars: int) -> tuple[list[str], int]:
+    """Rank single lines (bullets, table rows, paragraphs) of saved reports by how many query terms they hold."""
+    terms = [t for t in re.split(r"[\s,]+", query.lower()) if len(t) > 1]
+    hits: list[tuple[float, str, str]] = []
+    for path in paths:
+        lines = _read_report(path).splitlines()
+        title = ""
+        for no, line in enumerate(lines, start=1):
+            if line.startswith("#"):
+                title = re.sub(r"[#`*]", "", line).strip()
+                continue
+            if re.search(r"1차 출처|메타데이터|SUPPORTED", title):
+                continue
+            low, low_title = line.lower(), title.lower()
+            in_line = sum(t in low for t in terms)
+            if not in_line:
+                continue
+            score = in_line + 0.5 * sum(t in low_title and t not in low for t in terms)
+            text = _lean(line).strip(" -*|\t")
+            if len(text) >= 20:
+                hits.append((score, path.stem, f"[{path.stem} L{no} · {title[:36]}] {text[:420]}"))
+    # Best coverage first, newest report first on ties.
+    hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
+    need = max(1.0, len(terms) / 2)
+    out: list[str] = []
+    used = 0
+    good = [h for h in hits if h[0] >= need]
+    for _, _, text in good:
+        if used + len(text) > max_chars:
+            break
+        out.append(text)
+        used += len(text)
+    return out, len(good)
+
+
+def cmd_search(args, cfg: dict[str, str]) -> None:
+    if args.id:
+        paths = [resolve_report_path(args.id, cfg)]
+        if not paths[0].is_file():
+            sys.exit(f"[ERROR] 저장된 보고서가 없습니다: {paths[0]}")
+    else:
+        folder = resolve_report_path("x", cfg).parent
+        # Skip Pass 1 copies whose verified Pass 2 exists.
+        paths = [
+            f for f in folder.glob("*.md")
+            if not f.stem.endswith("_pass1") and (f.stem.endswith("-P2") or not (folder / f"{f.stem}-P2.md").exists())
+        ]
+    found, total = _search_reports(paths, args.query, max(200, args.max_chars))
+    print(f"SEARCH: {len(found)}/{total} hits in {len(paths)} reports (저장된 조사 결과이며 번호 앞 8자리가 조사일)")
+    print("\n".join(found) or "NO_MATCH: 저장된 조사에 없습니다.")
+
+
+def _cache_key(body: str, domain: str, mode: str, depth: str) -> str:
+    raw = json.dumps([" ".join(body.split()), domain, mode, depth], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _load_cache() -> dict:
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        cutoff = time.time() - CACHE_TTL_HOURS * 3600
+        return {k: v for k, v in data.items() if v["ts"] > cutoff}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _remember_request(key: str, final_id: str) -> None:
+    cache = _load_cache()
+    cache[key] = {"id": final_id, "ts": time.time()}
+    CACHE_PATH.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+
+
+def _cached_report(key: str, cfg: dict[str, str], depth: str) -> tuple[str, Path] | None:
+    """A finished report for the identical question, or None. Reports that failed the canary are not reused."""
+    hit = _load_cache().get(key)
+    if not hit:
+        return None
+    path = resolve_report_path(hit["id"], cfg)
+    if path.is_file() and _check_canary(_read_report(path), depth=depth)[0]:
+        return hit["id"], path
+    return None
 
 
 def cmd_fetch(args, cfg: dict[str, str]) -> None:
@@ -1079,8 +1739,11 @@ def cmd_fetch(args, cfg: dict[str, str]) -> None:
         )
     max_wait = min(requested_wait, max_wait_cap)
     ok, fetch_meta, last_sync_err = _poll_until_fetched(args.id, cfg, report_path, max_wait, refresh=args.refresh)
+    if ok and args.section:
+        _print_sections(report_path, args.section)
+        return
     if ok:
-        full_text = report_path.read_text(encoding="utf-8")
+        full_text = _read_report(report_path)
         _print_fetched_report(report_path, full_text, fetch_meta, show_full=args.full)
         return
     print("STATUS: PENDING")
@@ -1130,6 +1793,12 @@ def main() -> None:
         default=0,
         help="발송 후 자동 대기·회수 초(--depth ultra에서 지정 시 Pass 1->404검수->Pass 2까지 원스톱 자동 실행)",
     )
+    p_send.add_argument(
+        "--preview",
+        action="store_true",
+        help="ultra 전용: Pass 1이 오면 Pass 2를 발송해 두고 Pass 1 요약을 먼저 출력(최종본은 fetch로 회수)",
+    )
+    p_send.add_argument("--fresh", action="store_true", help="24시간 내 같은 질문의 저장된 보고서를 쓰지 않고 새로 조사")
     p_send.add_argument("--approved", action="store_true", help="사용자의 명시적 발송 승인 확인")
 
     p_fetch = sub.add_parser("fetch", help="완료된 마크다운 보고서 회수")
@@ -1137,12 +1806,18 @@ def main() -> None:
     p_fetch.add_argument(
         "--wait", type=int, default=0, help="최대 대기 초(기본 상한 1200초, .env MAX_WAIT_SECONDS로 조정 가능)"
     )
+    p_fetch.add_argument("--section", default="", help="요약의 SECTIONS 번호(쉼표 구분)만 인용·URL을 뺀 압축본으로 출력")
     p_fetch.add_argument(
         "--full", action="store_true", help="요약 대신 보고서 전문 전체를 stdout으로 출력"
     )
     p_fetch.add_argument(
         "--refresh", action="store_true", help="로컬 캐시가 있어도 백엔드(IMAP/Git)에서 다시 동기화"
     )
+
+    p_search = sub.add_parser("search", help="저장된 보고서에서 관련 대목만 검색(발송 없음)")
+    p_search.add_argument("--query", required=True, help="핵심어를 공백으로 구분")
+    p_search.add_argument("--id", default="", help="특정 보고서 안에서만 검색")
+    p_search.add_argument("--max-chars", type=int, default=2000)
 
     args = parser.parse_args()
     if args.command == "status":
@@ -1151,6 +1826,8 @@ def main() -> None:
         cmd_send(args, cfg)
     elif args.command == "fetch":
         cmd_fetch(args, cfg)
+    elif args.command == "search":
+        cmd_search(args, cfg)
 
 
 if __name__ == "__main__":
