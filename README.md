@@ -188,7 +188,7 @@ GMAIL_USER=your-email@gmail.com
 GMAIL_TRIGGER_TO=your-email+research@gmail.com
 GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
 RESULT_BACKEND=gmail_draft
-DAILY_LIMIT=20
+DAILY_LIMIT=30
 COOLDOWN_MINUTES=3
 MAX_WAIT_SECONDS=1200
 ```
@@ -241,7 +241,7 @@ python ~/.agy_research/updates.py
 - **절대 비밀정보 전송 금지**: `.env`, API 키, 비밀번호, 사내 비공개 도메인·개인정보는 질문에 넣지 말고 일반화합니다(`SKILL.md`에 강제 규칙 내장).
 - **외부 트리거 차단 & SSRF 방어**: Gemini 모니터에 `from:` 본인 발신자 조건을 강제하고, 로컬 HTTP 404 검수(`_verify_urls_http`)는 사설 IP(`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `::1` 등)·내부 호스트·리다이렉트를 사전에 차단합니다.
 - **발송 차단(Draft Only)**: 제미나이 예약 프롬프트는 외부 이메일 발송(`Send`)과 원격 셸 실행을 금지하고, 오직 본인 Gmail **임시보관함 초안 저장**만 수행하도록 제한되어 있습니다.
-- **남발 방지**: 로컬에서 일일 상한(`DAILY_LIMIT=20`), 3분 쿨다운(`COOLDOWN_MINUTES=3`), 동시 발송 파일 락(`.send.lock`)을 자동 강제합니다.
+- **남발 방지**: 로컬에서 일일 상한(`DAILY_LIMIT=30`), 3분 쿨다운(`COOLDOWN_MINUTES=3`), 동시 발송 파일 락(`.send.lock`)을 자동 강제합니다.
 - **`.env` 보호**: `.gitignore`가 `.env`, `usage.json`, `reports/`, `_handoff/`를 차단합니다.
 
 ---

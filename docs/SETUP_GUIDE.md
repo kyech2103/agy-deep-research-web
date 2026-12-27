@@ -58,7 +58,7 @@ GMAIL_USER=your-email@gmail.com
 GMAIL_TRIGGER_TO=your-email+research@gmail.com
 GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
 RESULT_BACKEND=gmail_draft
-DAILY_LIMIT=20
+DAILY_LIMIT=30
 COOLDOWN_MINUTES=3
 MAX_WAIT_SECONDS=1200
 ```

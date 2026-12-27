@@ -159,7 +159,7 @@ def acquire_send_lock(timeout_sec: float = 10.0, stale_sec: float = 90.0):
 
 
 def get_rate_limit_state(cfg: dict[str, str]) -> tuple[int, int, dict, float]:
-    daily_limit = int(cfg.get("DAILY_LIMIT", "20"))
+    daily_limit = int(cfg.get("DAILY_LIMIT", "30"))
     cooldown_min = int(cfg.get("COOLDOWN_MINUTES", "3"))
     today = datetime.date.today().isoformat()
     now_ts = time.time()
@@ -1402,7 +1402,7 @@ def cmd_send(args, cfg: dict[str, str]) -> None:
 
     def _resend() -> None:
         usage = load_usage()
-        if int(usage.get("count", 0)) >= int(cfg.get("DAILY_LIMIT", "20")):
+        if int(usage.get("count", 0)) >= int(cfg.get("DAILY_LIMIT", "30")):
             print("RESEND_SKIPPED: 일일 상한 도달", flush=True)
             return
         _send_smtp_message(cfg, f"{subject} (retry)", full_body)
