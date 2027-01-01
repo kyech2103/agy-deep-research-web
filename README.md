@@ -1,4 +1,4 @@
-# AGY Deep Research Web (`agy-deep-research-web` v2.5)
+# AGY Deep Research Web (`agy-deep-research-web` v2.6)
 
 **무엇을 하나요?**
 1. Claude Code·Antigravity에서 코딩·개발 관련 조사가 필요할 때, 질문을 내 Gmail로 보내 Gemini(Gmail 모니터 예약 작업)가 웹을 조사하게 합니다.
@@ -42,6 +42,11 @@ v1은 주제를 가리지 않는 1회 조사 도구였습니다. v2는 **코딩�
   - 2차 조사가 늦어지거나 실패하면 1차 결과(`*_pass1.md`)를 그대로 돌려줍니다.
 - **자동 점검 결과 출력**: `fetch`나 `send --wait`가 끝나면 `CANARY`(결과가 부실한지)와 `URL_HEALTH`(링크 점검: 확인 수, 정상, 접근 제한, 404)를 함께 보여 줍니다.
 - **외부 패키지 없음**: Python 표준 라이브러리(`smtplib`, `imaplib`, `urllib`, `concurrent.futures`)만 씁니다.
+
+### v2.6 저장 보고서 검색·수치 검사 정확도
+- **검색(`search`)**: 일반 주제 보고서의 핵심 사실 절을 건너뛰던 버그를 고치고, 낱말을 줄이 아니라 보고서 단위로 따집니다.
+- **`RIGOR_CHECK`**: 전후 값으로 다시 계산되는 증감률은 경고하지 않고, 계산이 틀린 수치와 가리킨 근거에 없는 수치를 잡습니다.
+- **링크 점검**: 위키백과처럼 괄호가 든 주소를 죽은 링크로 잘못 보던 문제를 고쳤습니다.
 
 ### v2.5 단일 2-Pass(`ultra`) 고정·일일 상한 30회
 - **깊이 분기 제거**: `standard`/`deep` 분기로 품질이 낮아지는 일을 막기 위해 모든 조사를 2-Pass 독립 반증(`ultra`)으로 고정했습니다. 예전 호출에 남은 `--depth` 인자는 오류 없이 받아 항상 `ultra`로 실행합니다.

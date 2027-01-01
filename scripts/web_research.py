@@ -638,7 +638,7 @@ class _SafePublicRedirectHandler(HTTPRedirectHandler):
 
 def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) -> dict:
     """Zero-token mechanical HTTP 404 link check via stdlib urllib + thread pool (with SSRF guard)."""
-    raw_urls = re.findall(r"https?://[^\s)>\]\"',;`]+", markdown_text or "", flags=re.I)
+    raw_urls = URL_RE.findall(markdown_text or "")
     unique: list[str] = []
     seen: set[str] = set()
     for u in raw_urls:
@@ -711,7 +711,8 @@ def _verify_urls_http(markdown_text: str, max_urls: int = MAX_URLS_TO_VERIFY) ->
 
 
 QUOTE_RE = re.compile(r'QUOTE\s*:\s*[`*]*(?:"([^"\n]{12,})"|“([^”\n]{12,})”)`?')
-URL_RE = re.compile(r"https?://[^\s)>\]\"',;`|]+", re.I)
+# `(...)` inside the address is part of it (Wikipedia, MSDN); a lone `)` closes the Markdown around it.
+URL_RE = re.compile(r"https?://(?:\([^\s()<>\]\"',;`|]*\)|[^\s()<>\]\"',;`|])+", re.I)
 BOT_WALL_RE = re.compile(
     r"challengepageui|clientchallenge|justamoment|checkingyourbrowser|verif(?:y|ying)(?:that)?youare(?:a)?human|cfchallenge|areyouarobot"
 )
@@ -874,6 +875,46 @@ def _carry_over(pass1_text: str, final_text: str, verify=_verify_urls_http) -> s
     return f"{final_text.rstrip()}\n\n{CARRY_TITLE}\n{note}\n" + "\n".join(rows) + "\n"
 
 
+CHANGE_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s?([^\s\d,.(]*?)에서\s*\D{0,12}?(\d[\d,]*(?:\.\d+)?)\s?([^\s\d,.(]*?)(?:으로|로)(?![가-힣])")
+
+
+def _num(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
+def _derived(a: float, b: float, figure: str) -> bool:
+    """Is this rate or multiple what the two values give, at the precision it is written with?"""
+    value = re.search(r"\d[\d,]*(?:\.\d+)?", figure)[0]
+    step = 10.0 ** -len(value.partition(".")[2])
+    low, high = sorted((a, b))
+    if low <= 0:
+        return figure.endswith("%") and high > 0 and _num(value) == 100
+    rates = [high / low] if "배" in figure else [100 * (high - low) / x for x in (low, high)] + [100 * low / high]
+    return any(abs(r - _num(value)) <= step for r in rates)
+
+
+def _check_figures(claim: str, sourced: set[str]) -> tuple[list[str], list[str]]:
+    """(figures no source line has, figures that contradict the before and after values beside them).
+    A rate the reader can recompute from two sourced values of the same unit needs no source of its own."""
+    claim = re.sub(r"(?:19|20)\d\d년(?:\s?(?:\d{1,2}월|[상하]반기))?\s*", "", claim)  # "120원에서 2026년 165원으로"
+    number = re.compile(r"(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s?(%|[A-Za-z]+|[가-힣]?)")
+    pairs = [(_num(m[1]), m[2]) for m in number.finditer(claim) if m[1].replace(",", "") in sourced]
+    loose, wrong = [], []
+    for f in dict.fromkeys(FIGURE_RE.findall(claim)):
+        at = claim.find(f)
+        rate = bool(re.search(r"%|배", f))
+        before = [m for m in CHANGE_RE.finditer(claim[:at]) if at - m.end() <= 12 and m[2] == m[4]] if rate else []
+        if before and not _derived(_num(before[-1][1]), _num(before[-1][3]), f):
+            wrong.append(f"{before[-1][0]} … {f}")
+        elif set(re.findall(r"\d+(?:\.\d+)*", f.replace(",", ""))) <= sourced:
+            continue
+        elif rate and any(u == v and a != b and _derived(a, b, f) for i, (a, u) in enumerate(pairs) for b, v in pairs[i + 1 :]):
+            continue
+        else:
+            loose.append(f)
+    return loose, wrong
+
+
 def _audit_rigor(text: str) -> dict:
     """Zero-token check of scope, target selection and reasoning. Expects quote badges to be in place already."""
     text = text.split(CARRY_TITLE)[0]
@@ -910,7 +951,9 @@ def _audit_rigor(text: str) -> dict:
             evidence[current] += "\n" + line
 
     concl = next((s for s in sections if DIGEST_PLAN[0][0].search(s["title"])), None)
-    claims = [c.strip() for c in concl["text"].splitlines()[1:] if len(c.strip()) >= 40] if concl else []
+    # The `이유:` sentence under a conclusion belongs to it.
+    joined = re.sub(r"\n+[ \t>*_-]*(?=이유[*_]*\s*[:：])", " ", concl["text"]) if concl else ""
+    claims = [c.strip() for c in joined.splitlines()[1:] if len(c.strip()) >= 40]
     outside = [r for r in text.splitlines() if not concl or r not in concl["text"]]
     backed = "\n".join(r for r in outside if URL_RE.search(r) or QUOTE_RE.search(r)) + "\n".join(evidence.values())
     backed_numbers = set(re.findall(r"\d+(?:\.\d+)*", backed.replace(",", "")))
@@ -932,7 +975,14 @@ def _audit_rigor(text: str) -> dict:
             backing = {_source_owner(u) for n in refs for u in URL_RE.findall(evidence[n])}
             if len(backing) < 2 and re.search(r"확신[*`]*\s*[:：]\s*[*`]*높음", claim):
                 gaps.append(f"[검증] 출처가 한 곳 이하인데 확신을 '높음'으로 적은 결론: {name}")
-        loose = [f for f in dict.fromkeys(FIGURE_RE.findall(claim)) if not set(re.findall(r"\d+(?:\.\d+)*", f.replace(",", ""))) <= backed_numbers]
+        loose, wrong = _check_figures(claim, backed_numbers)
+        if wrong:
+            gaps.append(f"[검증] 전후 값과 계산이 맞지 않는 수치 {' / '.join(wrong[:3])}: {name}")
+        if refs and not unknown:
+            cited = set(re.findall(r"\d+(?:\.\d+)*", "\n".join(evidence[n] for n in refs).replace(",", "")))
+            stray = [f for f in _check_figures(claim, cited)[0] if f not in loose]
+            if stray:
+                gaps.append(f"[추론] 가리킨 근거({', '.join('E' + n for n in refs)})에 없는 수치 {', '.join(stray[:5])}: {name}")
         if loose:
             gaps.append(f"[검증] 출처 있는 줄에서 찾을 수 없는 수치 {', '.join(loose[:5])}: {name}")
     if claims and not evidence:
@@ -1507,7 +1557,7 @@ def _lean(text: str) -> str:
         bare = re.sub(r'`?QUOTE\s*:\s*(?:"[^"\n]*"|“[^”\n]*”)`?', "[q]", line)
         bare = QUOTE_BADGE_RE.sub("", bare.replace("[q] [인용불일치]", "[q!]"))
         bare = EVIDENCE_LIST_RE.sub("", bare)
-        bare = re.sub(r"\[([^\]\n]+)\]\(https?://[^)\s]+\)", r"\1", bare)
+        bare = re.sub(r"\[([^\]\n]+)\]\(https?://(?:\([^()\s]*\)|[^()\s])+\)", r"\1", bare)
         bare = re.sub(r"\(\s*`?https?://[^\s`)]+`?\s*\)|`https?://[^\s`]+`|<https?://[^\s>]+>", "", bare)
         # One mark per run of quotes; a failed one wins over the good ones beside it.
         bare = re.sub(r"(?:\[q!?\][\s,/·|]*){2,}", lambda m: "[q!] " if "[q!]" in m.group() else "[q] ", bare)
@@ -1616,17 +1666,21 @@ def _print_sections(report_path: Path, wanted: str) -> None:
 
 
 def _search_reports(paths: list[Path], query: str, max_chars: int) -> tuple[list[str], int]:
-    """Rank single lines (bullets, table rows, paragraphs) of saved reports by how many query terms they hold."""
+    """Rank single lines (bullets, table rows, paragraphs) of saved reports by how many query terms they hold.
+    The report as a whole must hold most of the terms; asking that of each line lost facts written without the topic's name."""
     terms = [t for t in re.split(r"[\s,]+", query.lower()) if len(t) > 1]
     hits: list[tuple[float, str, str]] = []
     for path in paths:
-        lines = _read_report(path).splitlines()
+        body = _read_report(path)
+        if sum(t in body.lower() for t in terms) < (len(terms) // 2 + 1 if len(terms) > 2 else 1):
+            continue
+        lines = body.splitlines()
         title = ""
         for no, line in enumerate(lines, start=1):
             if line.startswith("#"):
                 title = re.sub(r"[#`*]", "", line).strip()
                 continue
-            if re.search(r"1차 출처|메타데이터|SUPPORTED", title):
+            if re.search(r"1차 출처 URL|메타데이터|SUPPORTED", title):
                 continue
             low, low_title = line.lower(), title.lower()
             in_line = sum(t in low for t in terms)
@@ -1634,20 +1688,20 @@ def _search_reports(paths: list[Path], query: str, max_chars: int) -> tuple[list
                 continue
             score = in_line + 0.5 * sum(t in low_title and t not in low for t in terms)
             text = _lean(line).strip(" -*|\t")
+            if len(re.sub(r"\[[^\]]*\]|\W", "", text)) < 15:  # the fact is only inside the quote
+                text = re.sub(r"https?://\S+", "", line).strip(" -*|\t—")
             if len(text) >= 20:
                 hits.append((score, path.stem, f"[{path.stem} L{no} · {title[:36]}] {text[:420]}"))
     # Best coverage first, newest report first on ties.
     hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
-    need = max(1.0, len(terms) / 2)
     out: list[str] = []
     used = 0
-    good = [h for h in hits if h[0] >= need]
-    for _, _, text in good:
+    for _, _, text in hits:
         if used + len(text) > max_chars:
             break
         out.append(text)
         used += len(text)
-    return out, len(good)
+    return out, len(hits)
 
 
 def cmd_search(args, cfg: dict[str, str]) -> None:

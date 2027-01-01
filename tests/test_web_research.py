@@ -345,6 +345,19 @@ found, total = w._search_reports([tmp / "a.md"], "부활 가격", 2000)
 assert total == 2 and "29 로벅스가 적당" in found[0] and "L2" in found[0]
 assert w._search_reports([tmp / "a.md"], "없는단어", 2000) == ([], 0)
 assert len(w._search_reports([tmp / "a.md"], "부활 가격", 60)[0]) == 1
+# The report names the topic once; its facts sit under a heading with "1차 출처" in it, one of them only inside a quote
+(tmp / "b.md").write_text(
+    "## 결론\n공방 카메라 렌즈 수리는 맡길 만하다고 본다\n## 뼈: 공식·1차 출처 사실\n"
+    '- [E1] https://a.dev/p QUOTE:"내부 세척 견적은 165,000원부터 시작합니다"\n## 1차 출처 URL (공식)\n- 세척 https://a.dev/p 목록에만 있는 줄',
+    encoding="utf-8",
+)
+found, total = w._search_reports([tmp / "b.md"], "카메라 렌즈 세척", 2000)
+assert any("165,000원" in f for f in found) and not any("목록에만" in f for f in found), found
+assert w._search_reports([tmp / "b.md"], "세척 보조금 토익", 2000) == ([], 0)
+# Parentheses belong to the address, not to the Markdown around it
+for _t in ("{}", "({})", "[문서]({})", "`{}`", "{}."):
+    assert w.URL_RE.findall(_t.format("https://a.org/wiki/Mercury_(planet)"))[0].rstrip(".") == "https://a.org/wiki/Mercury_(planet)", _t
+assert w._lean("- 행성 [문서](https://a.org/wiki/Mercury_(planet)) 설명") == "- 행성 문서 설명"
 
 # 16. Quote verification against page text (zero network calls)
 _pad = "filler paragraph about unrelated configuration " * 60
@@ -424,6 +437,12 @@ assert _has(_good.replace("월 $20이고", "월 $35이고"), "$35")
 assert _has(_good.split("(근거")[0] + "\n" + _good.split("\n", 2)[2], "근거 번호가 없는 결론")
 assert not _has(_good.replace("지금 가입", "127.0.0.1에서 2026.01.15 이후 2회 지금 가입"), "수치")
 assert w._audit_rigor("")["gaps"]
+# A rate the reader can recompute from two sourced values is fine; a wrong one, or a figure the cited entry lacks, is not
+_calc = _good.replace("월 $20이고", "대기가 120ms에서 2026년 90ms로 25% 줄었고").replace("환불 https", "대기 120ms, 이후 90ms, 요금 40% https")
+assert _has(_calc, "가리킨 근거(E1, E2)에 없는 수치 25%") and not _has(_calc.replace("E1, E2 |", "E1, E3 |"), "수치")
+assert _has(_calc.replace("25%", "35%"), "계산이 맞지 않는 수치 120ms에서 90ms로 … 35%")
+assert _has(_calc.replace("25%", "40%"), "계산이 맞지 않는 수치")  # the same number elsewhere is no excuse
+assert not _has(_good.replace("인상)", "인상)\n   이유: 두 운영 주체가 같은 값을 적었고 결제 안내도 한국을 포함하므로 지금 가입해도 된다"), "번호가 없는")
 _old = w._audit_rigor(_good.replace("[E", "[X").replace("월 $20이고", "월 $35이고"))["gaps"]
 assert sum("근거 번호" in g for g in _old) == 1 and any("$35" in g for g in _old), _old
 _p2 = w._build_pass2_body("i-P2", "2026-12-23", "gmail_draft", "research", "q", _good.replace("E2 |", "E9 |"), {"dead": []}, "PASS")
